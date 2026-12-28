@@ -582,8 +582,8 @@ func (m mockAdminServiceForHandlers) UnlockUser(context.Context, uint, uint, str
 func (m mockAdminServiceForHandlers) ForceLogout(context.Context, uint, uint, string) error {
 	return m.forceLogoutErr
 }
-func (m mockAdminServiceForHandlers) ListTenantSessions(context.Context) ([]services.SessionInfo, error) {
-	return []services.SessionInfo{{ID: "sess"}}, m.listSessErr
+func (m mockAdminServiceForHandlers) ListTenantSessions(context.Context) ([]services.AdminSessionInfo, error) {
+	return []services.AdminSessionInfo{{SessionInfo: services.SessionInfo{ID: "sess"}, UserID: 1, Username: "alice"}}, m.listSessErr
 }
 func (m mockAdminServiceForHandlers) ExportAuditLogs(context.Context, string) ([]byte, string, error) {
 	if m.exportAuditErr != nil {
@@ -672,97 +672,6 @@ func TestAdminHandler_Branches(t *testing.T) {
 	}
 }
 
-type mockTrustedDeviceServiceForHandlers struct {
-	listErr   error
-	revokeErr error
-}
-
-func (m mockTrustedDeviceServiceForHandlers) Issue(context.Context, uint, string, string) (string, *models.TrustedDevice, error) {
-	return "", nil, nil
-}
-func (m mockTrustedDeviceServiceForHandlers) Validate(context.Context, uint, string) (bool, error) {
-	return true, nil
-}
-func (m mockTrustedDeviceServiceForHandlers) ListByUser(context.Context, uint) ([]services.TrustedDeviceInfo, error) {
-	return []services.TrustedDeviceInfo{{ID: 1}}, m.listErr
-}
-func (m mockTrustedDeviceServiceForHandlers) Revoke(context.Context, uint, uint) error {
-	return m.revokeErr
-}
-
-func TestTrustedDeviceHandler_Branches(t *testing.T) {
-	uid := uint(42)
-	h := NewTrustedDeviceHandler(mockTrustedDeviceServiceForHandlers{})
-
-	// ListDevices unauthorized
-	w := serveGetHelper(t, h.ListDevices, "", nil)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", w.Code)
-	}
-
-	// ListDevices success
-	w = serveGetHelper(t, h.ListDevices, "", &uid)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-
-	// RevokeDevice unauthorized
-	w = serveDeleteHelper(t, h.RevokeDevice, "/:id", "/1", nil)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", w.Code)
-	}
-
-	// RevokeDevice bad id
-	w = serveDeleteHelper(t, h.RevokeDevice, "/:id", "/bad-id", &uid)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-
-	// RevokeDevice success
-	w = serveDeleteHelper(t, h.RevokeDevice, "/:id", "/1", &uid)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-}
-
-type mockWebhookServiceForHandlers struct {
-	registerErr error
-}
-
-func (m mockWebhookServiceForHandlers) ValidateURL(string) error { return nil }
-func (m mockWebhookServiceForHandlers) RegisterEndpoint(context.Context, string, string, string) (*models.WebhookEndpoint, error) {
-	if m.registerErr != nil {
-		return nil, m.registerErr
-	}
-	return &models.WebhookEndpoint{ID: "ep-1"}, nil
-}
-func (m mockWebhookServiceForHandlers) EnqueueEvent(context.Context, string, string, any) error {
-	return nil
-}
-
-func TestWebhookHandler_Branches(t *testing.T) {
-	h := NewWebhookHandler(mockWebhookServiceForHandlers{})
-
-	// Bad JSON
-	w := serve(t, h.CreateEndpoint, "{bad", nil)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-
-	// Service error
-	hErr := NewWebhookHandler(mockWebhookServiceForHandlers{registerErr: services.ErrWebhookSSRFBlocked})
-	w = serve(t, hErr.CreateEndpoint, `{"url":"http://restricted.local","events":"user.created"}`, nil)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on invalid url, got %d", w.Code)
-	}
-
-	// Success
-	w = serve(t, h.CreateEndpoint, `{"url":"https://example.com/webhook","events":"user.created"}`, nil)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected 201, got %d", w.Code)
-	}
-}
-
 func TestExhaustiveBranchCoverage(t *testing.T) {
 	uid := uint(42)
 
@@ -818,21 +727,7 @@ func TestExhaustiveBranchCoverage(t *testing.T) {
 		t.Fatalf("expected 500, got %d", w.Code)
 	}
 
-	// 2. TrustedDeviceHandler error paths
-	tdErr := NewTrustedDeviceHandler(mockTrustedDeviceServiceForHandlers{
-		listErr:   errors.New("db error"),
-		revokeErr: errors.New("db error"),
-	})
-	w = serveGetHelper(t, tdErr.ListDevices, "", &uid)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d", w.Code)
-	}
-	w = serveDeleteHelper(t, tdErr.RevokeDevice, "/:id", "/1", &uid)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d", w.Code)
-	}
-
-	// 3. PasskeyHandler error paths
+	// 2. PasskeyHandler error paths
 	pkBeginErr := NewPasskeyHandler(mockPasskeyService{beginRegErr: errors.New("fail")})
 	w = serve(t, pkBeginErr.BeginRegistration, `{}`, &uid)
 	if w.Code != http.StatusInternalServerError {

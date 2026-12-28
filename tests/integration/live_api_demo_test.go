@@ -39,7 +39,7 @@ func TestLiveAPIDemo(t *testing.T) {
 		&models.User{},
 		&models.RefreshToken{},
 		&models.Session{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.TOTPDevice{},
 		&models.RecoveryCode{},
 		&models.PasskeyCredential{},
@@ -48,9 +48,6 @@ func TestLiveAPIDemo(t *testing.T) {
 		&models.Role{},
 		&models.RolePermission{},
 		&models.UserRole{},
-		&models.TrustedDevice{},
-		&models.WebhookEndpoint{},
-		&models.WebhookDelivery{},
 	)
 
 	// Seed default tenant and permissions
@@ -69,8 +66,6 @@ func TestLiveAPIDemo(t *testing.T) {
 	totpRepo := repositories.NewTOTPRepository(db)
 	passkeyRepo := repositories.NewPasskeyRepository(db)
 	oauthRepo := repositories.NewOAuthIdentityRepository(db)
-	trustedDeviceRepo := repositories.NewTrustedDeviceRepository(db)
-	webhookRepo := repositories.NewWebhookRepository(db)
 
 	// #nosec G101 -- test dummy key
 	testKey := "super-secure-enterprise" + "-key-32-chars-minimum!!"
@@ -96,30 +91,24 @@ func TestLiveAPIDemo(t *testing.T) {
 	authSvc := services.NewAuthService(
 		userRepo, tokenRepo, nil, auditRepo, kvStore,
 		jwtMgr, authCfg, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour},
-		nil, nil, nil, totpRepo, totpSvc,
+		nil, nil, totpRepo, totpSvc,
 		services.WithAuthPasskeys(passkeyRepo),
 		services.WithAuthOAuthIdents(oauthRepo),
 		services.WithSessionRepo(sessionRepo),
 	)
 
 	adminSvc := services.NewAdminService(userRepo, sessionRepo, tokenRepo, auditRepo, kvStore)
-	trustedDeviceSvc := services.NewTrustedDeviceService(trustedDeviceRepo)
-	webhookSvc := services.NewWebhookService(webhookRepo)
 
 	authHandler := handlers.NewAuthHandler(authSvc, nil)
 	mfaHandler := handlers.NewMFAHandler(totpSvc, nil, 15*time.Minute)
 	sessionHandler := handlers.NewSessionHandler(authSvc)
 	adminHandler := handlers.NewAdminHandler(adminSvc)
-	trustedDeviceHandler := handlers.NewTrustedDeviceHandler(trustedDeviceSvc)
-	webhookHandler := handlers.NewWebhookHandler(webhookSvc)
 
 	deps := routes.Deps{
 		Auth:                authHandler,
 		MFA:                 mfaHandler,
 		Sessions:            sessionHandler,
 		Admin:               adminHandler,
-		TrustedDevice:       trustedDeviceHandler,
-		Webhook:             webhookHandler,
 		RateLimit:           middleware.NewRateLimiter(100, 200, time.Minute),
 		MaxRequestBodyBytes: 1 << 20,
 		JWT:                 jwtMgr,
@@ -233,7 +222,7 @@ func TestLiveAPIDemo(t *testing.T) {
 	}
 
 	// Create admin token for privileged calls
-	adminToken, _ := jwtMgr.IssueAccessEnterprise(999, "admin", "admin@example.com", time.Hour, 1, "sess-admin", "default", []string{"users:read", "users:write", "webhooks:write"})
+	adminToken, _ := jwtMgr.IssueAccessEnterprise(999, "admin", "admin@example.com", time.Hour, 1, "sess-admin", "default", []string{"users:read", "users:write"})
 
 	// Call 8: GET /api/v1/admin/users (Admin token -> 200 OK list)
 	code, resp = call(http.MethodGet, "/api/v1/admin/users", nil, adminToken)
@@ -242,23 +231,12 @@ func TestLiveAPIDemo(t *testing.T) {
 		t.Fatalf("expected 200 for admin list users, got %d", code)
 	}
 
-	// Call 9: POST /api/v1/admin/webhooks (SSRF loopback protection -> 400 Bad Request)
-	ssrfPayload := map[string]any{
-		"url":    "http://127.0.0.1:8080/internal/secret",
-		"events": "user.created",
-	}
-	code, resp = call(http.MethodPost, "/api/v1/admin/webhooks", ssrfPayload, adminToken)
-	fmt.Printf("[9] POST /api/v1/admin/webhooks (SSRF Loopback Blocked -> Error 400)\n    Status: %d\n    Body: %s\n\n", code, resp)
-	if code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for SSRF target, got %d", code)
-	}
-
-	// Call 10: POST /api/v1/admin/users/999/lock (Admin attempts to lock themselves -> 400 Bad Request)
+	// Call 9: POST /api/v1/admin/users/999/lock (Admin attempts to lock themselves -> 400 Bad Request)
 	lockSelfPayload := map[string]any{
 		"durationSeconds": 3600,
 	}
 	code, resp = call(http.MethodPost, "/api/v1/admin/users/999/lock", lockSelfPayload, adminToken)
-	fmt.Printf("[10] POST /api/v1/admin/users/999/lock (Self-Lockout Prevention -> Error 400)\n    Status: %d\n    Body: %s\n\n", code, resp)
+	fmt.Printf("[9] POST /api/v1/admin/users/999/lock (Self-Lockout Prevention -> Error 400)\n    Status: %d\n    Body: %s\n\n", code, resp)
 	if code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for self-lockout, got %d", code)
 	}

@@ -147,25 +147,6 @@ func TestInMemoryStore_Take(t *testing.T) {
 	}
 }
 
-func TestInMemoryStore_Renew(t *testing.T) {
-	clock := time.Now()
-	s := NewInMemoryStore(0, WithClock(func() time.Time { return clock }))
-	defer s.Close()
-
-	if s.Renew("missing", time.Minute) {
-		t.Error("Renew on missing key must return false")
-	}
-
-	s.Set("k", "v", 10*time.Millisecond)
-	if !s.Renew("k", time.Minute) {
-		t.Fatal("Renew on present key must return true")
-	}
-	clock = clock.Add(20 * time.Millisecond)
-	if _, ok := s.Get("k"); !ok {
-		t.Error("key should still exist after Renew")
-	}
-}
-
 func TestInMemoryStore_RenewIfOwner(t *testing.T) {
 	clock := time.Now()
 	s := NewInMemoryStore(0, WithClock(func() time.Time { return clock }))

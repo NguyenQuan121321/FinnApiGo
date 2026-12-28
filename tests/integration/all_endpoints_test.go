@@ -48,8 +48,8 @@ func (m mockOAuthService) Unlink(ctx context.Context, userID uint, provider, ip 
 	return services.ErrUserNotFound
 }
 
-// TestAll49Endpoints executes an exhaustive audit and end-to-end verification of all 49 endpoints.
-func TestAll49Endpoints(t *testing.T) {
+// TestAllEndpoints executes an exhaustive end-to-end verification of all active v1.0 endpoints.
+func TestAllEndpoints(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	// 1. Initialize in-memory SQLite database
@@ -60,13 +60,13 @@ func TestAll49Endpoints(t *testing.T) {
 		t.Fatalf("failed to open sqlite database: %v", err)
 	}
 
-	err = db.AutoMigrate(
+	if err := db.AutoMigrate(
 		&models.Tenant{},
 		&models.User{},
 		&models.RefreshToken{},
 		&models.UsedToken{},
 		&models.Session{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.TOTPDevice{},
 		&models.RecoveryCode{},
 		&models.PasskeyCredential{},
@@ -75,11 +75,7 @@ func TestAll49Endpoints(t *testing.T) {
 		&models.Role{},
 		&models.RolePermission{},
 		&models.UserRole{},
-		&models.TrustedDevice{},
-		&models.WebhookEndpoint{},
-		&models.WebhookDelivery{},
-	)
-	if err != nil {
+	); err != nil {
 		t.Fatalf("AutoMigrate failed: %v", err)
 	}
 
@@ -91,7 +87,6 @@ func TestAll49Endpoints(t *testing.T) {
 		{Name: "users:write", Description: "Manage users"},
 		{Name: "sessions:read", Description: "Read active sessions"},
 		{Name: "audit:export", Description: "Export security logs"},
-		{Name: "webhooks:write", Description: "Manage webhooks"},
 	}
 	for i := range perms {
 		db.Create(&perms[i])
@@ -125,8 +120,6 @@ func TestAll49Endpoints(t *testing.T) {
 	totpRepo := repositories.NewTOTPRepository(db)
 	passkeyRepo := repositories.NewPasskeyRepository(db)
 	oauthRepo := repositories.NewOAuthIdentityRepository(db)
-	trustedDeviceRepo := repositories.NewTrustedDeviceRepository(db)
-	webhookRepo := repositories.NewWebhookRepository(db)
 
 	adminUser := &models.User{
 		TenantID: "default", Username: "admin_user", Email: "admin@enterprise.com",
@@ -171,16 +164,6 @@ func TestAll49Endpoints(t *testing.T) {
 		ExpiresAt:    time.Now().Add(24 * time.Hour),
 		CreatedAt:    time.Now(),
 		LastActiveAt: time.Now(),
-	})
-
-	// Seed trusted device
-	db.Create(&models.TrustedDevice{
-		ID:         1,
-		UserID:     normalUser.ID,
-		DeviceHash: "fp-test-123",
-		DeviceName: "Test Laptop",
-		ExpiresAt:  time.Now().Add(30 * 24 * time.Hour),
-		CreatedAt:  time.Now(),
 	})
 
 	// Seed passkey credential
@@ -228,7 +211,7 @@ func TestAll49Endpoints(t *testing.T) {
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, kvStore,
 		jwtMgr, authCfg, config.RateLimitConfig{},
 		config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour},
-		consoleNotifier, nil, nil, totpRepo, totpSvc,
+		consoleNotifier, nil, totpRepo, totpSvc,
 		services.WithAuthPasskeys(passkeyRepo),
 		services.WithAuthOAuthIdents(oauthRepo),
 		services.WithSessionRepo(sessionRepo),
@@ -244,8 +227,6 @@ func TestAll49Endpoints(t *testing.T) {
 	}
 
 	adminSvc := services.NewAdminService(userRepo, sessionRepo, tokenRepo, auditRepo, kvStore)
-	trustedDeviceSvc := services.NewTrustedDeviceService(trustedDeviceRepo)
-	webhookSvc := services.NewWebhookService(webhookRepo)
 
 	authHandler := handlers.NewAuthHandler(authSvc, nil)
 	oauthHandler := handlers.NewOAuthHandler(mockOAuthService{})
@@ -253,8 +234,6 @@ func TestAll49Endpoints(t *testing.T) {
 	sessionHandler := handlers.NewSessionHandler(authSvc)
 	passkeyHandler := handlers.NewPasskeyHandler(passkeySvc)
 	adminHandler := handlers.NewAdminHandler(adminSvc)
-	trustedDeviceHandler := handlers.NewTrustedDeviceHandler(trustedDeviceSvc)
-	webhookHandler := handlers.NewWebhookHandler(webhookSvc)
 
 	// 4. Construct Router with All Dependencies
 	deps := routes.Deps{
@@ -264,8 +243,6 @@ func TestAll49Endpoints(t *testing.T) {
 		Sessions:            sessionHandler,
 		Passkey:             passkeyHandler,
 		Admin:               adminHandler,
-		TrustedDevice:       trustedDeviceHandler,
-		Webhook:             webhookHandler,
 		RateLimit:           middleware.NewRateLimiter(1000, 2000, time.Minute),
 		TOTPCluster:         middleware.NewConcurrencyLimiter(5),
 		JWT:                 jwtMgr,
@@ -281,15 +258,15 @@ func TestAll49Endpoints(t *testing.T) {
 	// 5. Assert Total Route Count
 	routesList := router.Routes()
 	t.Logf(">>> Total registered routes: %d", len(routesList))
-	if len(routesList) < 48 {
-		t.Fatalf("expected at least 48 routes, found %d", len(routesList))
+	if len(routesList) < 45 {
+		t.Fatalf("expected at least 45 routes, found %d", len(routesList))
 	}
 
 	// 6. Helpers for issuing tokens
 	freshAdminToken := func() string {
 		var u models.User
 		_ = db.First(&u, adminUser.ID).Error
-		tok, _ := jwtMgr.IssueAccessEnterprise(u.ID, "admin", u.Email, time.Hour, u.PwdVersion, "sess-admin", "default", []string{"users:read", "users:write", "sessions:read", "audit:export", "webhooks:write"})
+		tok, _ := jwtMgr.IssueAccessEnterprise(u.ID, "admin", u.Email, time.Hour, u.PwdVersion, "sess-admin", "default", []string{"users:read", "users:write", "sessions:read", "audit:export"})
 		return tok
 	}
 
@@ -563,27 +540,6 @@ func TestAll49Endpoints(t *testing.T) {
 	})
 
 	// =========================================================================
-	// GROUP F: Trusted Devices (2 Endpoints)
-	// =========================================================================
-	t.Run("F. Trusted Devices Endpoints", func(t *testing.T) {
-		tok := freshUserToken()
-
-		// 27. GET /api/v1/auth/trusted-devices
-		code, resp := callAPI(http.MethodGet, "/api/v1/auth/trusted-devices", nil, tok, "", "")
-		assertNot404("27. trusted-devices list", http.MethodGet, "/api/v1/auth/trusted-devices", code, resp)
-		if code != http.StatusOK {
-			t.Errorf("trusted-devices list want 200, got %d: %s", code, resp)
-		}
-
-		// 28. DELETE /api/v1/auth/trusted-devices/:id
-		code, resp = callAPI(http.MethodDelete, "/api/v1/auth/trusted-devices/1", nil, tok, "", "")
-		assertNot404("28. trusted-devices revoke", http.MethodDelete, "/api/v1/auth/trusted-devices/1", code, resp)
-		if code != http.StatusOK {
-			t.Errorf("trusted-devices revoke want 200, got %d: %s", code, resp)
-		}
-	})
-
-	// =========================================================================
 	// GROUP G: MFA Pending Gate (1 Endpoint)
 	// =========================================================================
 	t.Run("G. MFA Pending Gate Endpoint", func(t *testing.T) {
@@ -788,22 +744,6 @@ func TestAll49Endpoints(t *testing.T) {
 		code, resp = callAPI(http.MethodGet, "/api/v1/admin/audit-log/export", nil, admTok, "", "")
 		if code != http.StatusOK {
 			t.Errorf("admin export with admin token want 200, got %d: %s", code, resp)
-		}
-
-		// 49. POST /api/v1/admin/webhooks
-		// SSRF protection: loopback and private IPs are blocked
-		code, resp = callAPI(http.MethodPost, "/api/v1/admin/webhooks", map[string]any{"url": "http://127.0.0.1:8080/internal", "events": "user.created"}, admTok, "", "")
-		assertNot404("49. admin webhooks (ssrf attempt)", http.MethodPost, "/api/v1/admin/webhooks", code, resp)
-		if code != http.StatusBadRequest {
-			t.Errorf("admin webhook ssrf target want 400, got %d", code)
-		}
-		// Valid registration using test fixture allowLocalhost
-		webhookSvc.SetAllowLocalhost(true)
-		code, resp = callAPI(http.MethodPost, "/api/v1/admin/webhooks", map[string]any{"url": "http://localhost:8080/webhook", "events": "user.created"}, admTok, "", "")
-		webhookSvc.SetAllowLocalhost(false)
-		assertNot404("49. admin webhooks (valid registration)", http.MethodPost, "/api/v1/admin/webhooks", code, resp)
-		if code != http.StatusCreated {
-			t.Errorf("admin webhook valid url want 201, got %d: %s", code, resp)
 		}
 	})
 }

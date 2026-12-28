@@ -29,7 +29,7 @@ func testDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.UsedToken{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -136,8 +136,16 @@ func TestRefreshTokenRepository(t *testing.T) {
 	if err := repo.RevokeAllForUser(ctx, u.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := repo.PurgeExpired(ctx, time.Now()); err != nil || n != 2 {
-		t.Fatalf("PurgeExpired n=%d err=%v", n, err)
+	// Revoked-but-unexpired row ("active") must survive for reuse detection.
+	if n, err := repo.PurgeExpired(ctx, time.Now()); err != nil || n != 1 {
+		t.Fatalf("PurgeExpired(now) n=%d err=%v, want 1 (only expired row)", n, err)
+	}
+	if got, err := repo.FindByHash(ctx, "active"); err != nil || got == nil || !got.Revoked {
+		t.Fatalf("revoked unexpired row must be retained: got=%+v err=%v", got, err)
+	}
+	// Once past its natural expiry, PurgeExpired removes it.
+	if n, err := repo.PurgeExpired(ctx, time.Now().Add(2*time.Hour)); err != nil || n != 1 {
+		t.Fatalf("PurgeExpired(future) n=%d err=%v, want 1", n, err)
 	}
 }
 
@@ -347,7 +355,8 @@ func TestUserRepository_IncrementFailedAttempts_Atomic_C3(t *testing.T) {
 }
 
 // TestPurgeExpired_Behavior_P1 — P1: the split, batched purge removes
-// exactly the expired + revoked rows and leaves active sessions alone.
+// expired rows (revoked or not) while retaining both active sessions and
+// revoked-but-unexpired rows so reuse detection remains intact.
 func TestPurgeExpired_Behavior_P1(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
@@ -357,6 +366,9 @@ func TestPurgeExpired_Behavior_P1(t *testing.T) {
 	rows := []*models.RefreshToken{}
 	for i := 0; i < 5; i++ {
 		rows = append(rows, &models.RefreshToken{UserID: u.ID, TokenHash: fmt.Sprintf("exp-%d", i), ExpiresAt: past})
+	}
+	for i := 0; i < 2; i++ {
+		rows = append(rows, &models.RefreshToken{UserID: u.ID, TokenHash: fmt.Sprintf("rev-exp-%d", i), ExpiresAt: past, Revoked: true})
 	}
 	for i := 0; i < 3; i++ {
 		rows = append(rows, &models.RefreshToken{UserID: u.ID, TokenHash: fmt.Sprintf("rev-%d", i), ExpiresAt: future, Revoked: true})
@@ -379,13 +391,13 @@ func TestPurgeExpired_Behavior_P1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 8 {
-		t.Fatalf("purged %d rows, want 8 (5 expired + 3 revoked)", n)
+	if n != 7 {
+		t.Fatalf("purged %d rows, want 7 (5 expired + 2 revoked expired)", n)
 	}
 	var remaining int64
 	db.Model(&models.RefreshToken{}).Count(&remaining)
-	if remaining != 2 {
-		t.Fatalf("remaining rows = %d, want 2 (active sessions survive)", remaining)
+	if remaining != 5 {
+		t.Fatalf("remaining rows = %d, want 5 (3 revoked unexpired + 2 live)", remaining)
 	}
 }
 
@@ -426,40 +438,48 @@ func TestPurgeExpired_BatchedSQLShape_P1(t *testing.T) {
 	}
 }
 
-// TestAuditRepository_PurgeOlderThan_R4 — R4: the retention purge removes
-// only rows older than the cutoff (batched, P1 discipline) and leaves recent
-// audit history intact.
-func TestAuditRepository_PurgeOlderThan_R4(t *testing.T) {
+// TestAuditRepository_DirectTenantScopedAndNilSequence verifies direct v1.0
+// audit writes stay tenant-scoped, strip PII, generate unique UUID event IDs,
+// and leave sequence nil so ux_audit_sequence never collides across rows.
+func TestAuditRepository_DirectTenantScopedAndNilSequence(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	repo := NewAuditRepository(db)
+	uid := uint(1)
 
-	old := time.Now().Add(-91 * 24 * time.Hour)
-	for i := 0; i < 3; i++ {
-		if err := db.Create(&models.AuditLog{Event: "old_login", CreatedAt: old}).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := 0; i < 2; i++ {
-		if err := db.Create(&models.AuditLog{Event: "fresh_login", CreatedAt: time.Now()}).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
+	repo.Record(ctx, &models.AuditLog{
+		UserID:    &uid,
+		Email:     "pii@example.com",
+		IPAddress: "203.0.113.5",
+		Detail:    "sensitive detail",
+		Event:     models.AuditEventLoginFailed,
+		Success:   false,
+	})
+	repo.Record(ctx, &models.AuditLog{
+		UserID:  &uid,
+		Event:   models.AuditEventLogin,
+		Success: true,
+	})
 
-	prev := purgeBatchSize
-	purgeBatchSize = 2
-	defer func() { purgeBatchSize = prev }()
-
-	n, err := repo.PurgeOlderThan(ctx, time.Now().Add(-90*24*time.Hour))
-	if err == nil || n != 0 {
-		t.Fatalf("unapproved purge accepted: rows=%d err=%v", n, err)
-	}
-	var remaining int64
-	if err := db.Model(&models.AuditLog{}).Count(&remaining).Error; err != nil {
+	var rows []models.AuditLog
+	if err := db.Order("id ASC").Find(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if remaining != 5 {
-		t.Fatalf("unapproved purge changed history: rows=%d", remaining)
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want 2", len(rows))
 	}
-
+	if rows[0].EventID == "" || rows[1].EventID == "" || rows[0].EventID == rows[1].EventID {
+		t.Fatalf("expected distinct UUID event IDs: %q vs %q", rows[0].EventID, rows[1].EventID)
+	}
+	for i, row := range rows {
+		if row.Sequence != nil {
+			t.Errorf("row[%d].Sequence = %v, want nil", i, *row.Sequence)
+		}
+		if row.TenantID != "default" {
+			t.Errorf("row[%d].TenantID = %q, want default", i, row.TenantID)
+		}
+		if row.Email != "" || row.IPAddress != "" || row.Detail != "" {
+			t.Errorf("row[%d] retained PII: %+v", i, row)
+		}
+	}
 }

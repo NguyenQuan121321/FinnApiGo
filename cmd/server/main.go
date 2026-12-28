@@ -36,7 +36,6 @@ import (
 	"github.com/finnapigo/finnapigo/internal/routes"
 	"github.com/finnapigo/finnapigo/internal/services"
 	"github.com/finnapigo/finnapigo/internal/store"
-	"github.com/finnapigo/finnapigo/internal/tracing"
 )
 
 // @title                      FinnApiGo Auth API
@@ -77,19 +76,7 @@ func run() error {
 	}
 	gin.SetMode(cfg.Server.GinMode)
 
-	// O1 — distributed tracing: no-op provider (and zero export overhead)
-	// unless OTEL_EXPORTER_OTLP_ENDPOINT is set. Flushed at shutdown.
-	setupTracing, err := tracing.Setup(context.Background())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = setupTracing(context.Background()) }()
-
-	auditKeys, err := cfg.AuditKeys()
-	if err != nil {
-		return err
-	}
-	// G1 — release mode must acknowledge the audit PII retention policy.
+	// G1 — release mode must acknowledge the audit retention policy.
 	if msg := auditRetentionWarning(cfg); msg != "" {
 		slog.Warn(msg)
 	}
@@ -112,10 +99,11 @@ func run() error {
 	// up` as a deploy step). MIGRATE_AUTO=true re-enables GORM AutoMigrate
 	// as the dev-only escape hatch.
 	if cfg.DB.MigrateAuto {
-		slog.Warn("MIGRATE_AUTO=true — running GORM AutoMigrate at boot (dev escape hatch; production must use cmd/migrate)")
+		slog.Warn("MIGRATE_AUTO=true — running GORM AutoMigrate at boot (dev escape hatch; production must use cmd/migrate up)")
 		if err := db.AutoMigrate(
+			&models.Tenant{}, &models.Permission{}, &models.Role{}, &models.RolePermission{}, &models.UserRole{},
 			&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{},
-			&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.TOTPDevice{}, &models.RecoveryCode{},
+			&models.AuditLog{}, &models.UsedToken{}, &models.TOTPDevice{}, &models.RecoveryCode{},
 			&models.OAuthIdentity{}, &models.PasskeyCredential{},
 		); err != nil {
 			return errors.Join(errors.New("auto-migrate failed"), err)
@@ -126,14 +114,9 @@ func run() error {
 	userRepo := repositories.NewUserRepository(db)
 	tokenRepo := repositories.NewRefreshTokenRepository(db)
 	sessionRepo := repositories.NewSessionRepository(db)
-	baseAuditRepo := repositories.NewAuditRepository(db, repositories.WithAuditKeys(auditKeys), repositories.WithAuditCapacity(cfg.Audit.MaxPending))
-	if err := baseAuditRepo.ValidateKeyHistory(context.Background()); err != nil {
-		return err
-	}
-	// auditRepo durably admits events before success; it is closed
-	// explicitly in the shutdown sequence (NOT deferred) so the flush is
-	// ordered before the DB pool close. Boot-failure returns below bypass the
-	// flush, but those paths have served no traffic yet.
+	baseAuditRepo := repositories.NewAuditRepository(db)
+	// auditRepo is closed explicitly in the shutdown sequence (NOT deferred)
+	// so buffered events flush before the DB pool closes.
 	auditRepo := services.NewAsyncAuditWriter(baseAuditRepo, baseAuditRepo, cfg.Audit)
 	usedTokenRepo := repositories.NewUsedTokenRepository(db)
 	totpRepo := repositories.NewTOTPRepository(db)
@@ -165,7 +148,16 @@ func run() error {
 		return fmt.Errorf("error-aware identity store required")
 	}
 	stateAuthority := &identity.Authority{DB: db, Store: securityStore}
-	stateHandler := &identity.Handler{JWT: jwtMgr, Authority: stateAuthority, Keys: stateKeys}
+	stateHandler := &identity.Handler{
+		JWT:           jwtMgr,
+		Authority:     stateAuthority,
+		Keys:          stateKeys,
+		TrustProxyTLS: cfg.JWT.IdentityTrustProxyTLS,
+		IntrospectRPS: cfg.JWT.IdentityIntrospectRPS,
+	}
+	if cfg.JWT.IdentityTrustProxyTLS {
+		slog.Warn("identity: IDENTITY_TRUST_PROXY_TLS=true — trusting X-Forwarded-Proto: https on /api/v1/identity/introspect; only enable behind a trusted TLS-terminating edge proxy")
+	}
 	if cfg.JWT.PreviousSecret != "" && cfg.JWT.PreviousSecret != cfg.JWT.Secret {
 		slog.Info("jwt: rotation active — current + previous secrets accepted until configured retirement deadline")
 	}
@@ -208,9 +200,6 @@ func run() error {
 	if err := identity.ValidateServiceKeys(stateKeys, hex.EncodeToString(recoveryEncKey)); err != nil {
 		return err
 	}
-	if err := auditKeys.RejectSharedMaterial(recoveryEncKey); err != nil {
-		return err
-	}
 	// Build the AES-256-GCM cipher ONCE — the key never changes at runtime, so
 	// the key schedule is computed here instead of per Encrypt/Decrypt call.
 	recoveryEnc, err := crypto.NewEncryptor(recoveryEncKey)
@@ -248,7 +237,7 @@ func run() error {
 	)
 	authSvc := services.NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, kvStore,
-		jwtMgr, cfg.Auth, cfg.RateLimit, cfg.JWT, notifier, captchaVerifier, nil,
+		jwtMgr, cfg.Auth, cfg.RateLimit, cfg.JWT, notifier, captchaVerifier,
 		totpRepo, totpSvc,
 		authOpts...,
 	)
@@ -295,15 +284,7 @@ func run() error {
 	mfaHandler := handlers.NewMFAHandler(totpSvc, jwtMgr, cfg.JWT.SudoTTL)
 	sessionHandler := handlers.NewSessionHandler(authSvc)
 
-	// --- Enterprise Repositories & Services (Phase 2) ---
-	trustedDeviceRepo := repositories.NewTrustedDeviceRepository(db)
-	trustedDeviceSvc := services.NewTrustedDeviceService(trustedDeviceRepo, auditRepo)
-	trustedDeviceHandler := handlers.NewTrustedDeviceHandler(trustedDeviceSvc)
-
-	webhookRepo := repositories.NewWebhookRepository(db)
-	webhookSvc := services.NewWebhookService(webhookRepo)
-	webhookHandler := handlers.NewWebhookHandler(webhookSvc)
-
+	// --- Admin Service & Handler ---
 	adminSvc := services.NewAdminService(userRepo, sessionRepo, tokenRepo, auditRepo, kvStore)
 	adminHandler := handlers.NewAdminHandler(adminSvc)
 
@@ -346,13 +327,10 @@ func run() error {
 		HSTSSeconds:         cfg.Server.HSTSSeconds,
 		PwdVersion:          authSvc.CurrentPwdVersion,
 		Metrics:             publicMetricsHandler,
-		Tracing:             true,
 		CORSAllowedOrigins:  cfg.Server.CORSAllowedOrigins,
 		SwaggerEnabled:      cfg.Server.SwaggerEnabled,
 		Store:               kvStore,
 		Admin:               adminHandler,
-		TrustedDevice:       trustedDeviceHandler,
-		Webhook:             webhookHandler,
 		RBACChecker:         rbacRepo,
 	})
 
@@ -372,7 +350,7 @@ func run() error {
 	// runs it), with the RUN_JOBS tri-state as the explicit override. stopJobs
 	// is invoked explicitly during shutdown (below) — NOT deferred — so jobs
 	// stop while the DB pool is still open.
-	stopJobs := startJobs(cfg, tokenRepo, usedTokenRepo, baseAuditRepo, kvStore)
+	stopJobs := startJobs(cfg, tokenRepo, usedTokenRepo, kvStore)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -464,7 +442,7 @@ func auditRetentionWarning(cfg *config.Config) string {
 	if cfg.Server.GinMode != gin.ReleaseMode || cfg.Audit.RetentionDays > 0 {
 		return ""
 	}
-	return "audit retention: AUDIT_RETENTION_DAYS is unset in release mode — automatic purge is disabled pending approved policy, legal hold and archive/checkpoint retention (see docs/audit.md)"
+	return "audit retention: AUDIT_RETENTION_DAYS is unset in release mode — automatic purge of audit_logs is disabled; manage retention explicitly"
 }
 
 // validateMetricsPolicy enforces P0.6 / X1: in release mode, either METRICS_ADDR
@@ -485,7 +463,6 @@ func startJobs(
 	cfg *config.Config,
 	tokenRepo *repositories.RefreshTokenRepository,
 	usedTokenRepo *repositories.UsedTokenRepository,
-	_ *repositories.AuditRepository,
 	kv store.Store,
 ) (stop func()) {
 	const (

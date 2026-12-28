@@ -73,7 +73,7 @@ func TestRefresh_ConcurrentRotationExactlyOneWinner_S3(t *testing.T) {
 		userRepo, tokenRepo, usedTokenRepo, auditWriter, kv,
 		jwtMgr, config.AuthConfig{}, config.RateLimitConfig{},
 		config.JWTConfig{Issuer: "s3-test", AccessTTL: time.Minute, RefreshTTL: time.Hour},
-		NewConsoleNotifier("s3-test@local"), nil, nil, totpRepo, nil,
+		NewConsoleNotifier("s3-test@local"), nil, totpRepo, nil,
 	)
 
 	// --- seed: one user, one valid refresh token ---

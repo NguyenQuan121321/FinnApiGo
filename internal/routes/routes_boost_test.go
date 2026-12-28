@@ -32,7 +32,7 @@ func (m mockRBACChecker) GetUserPermissions(ctx context.Context, userID uint) ([
 func TestRoutes_FullFeaturesAndMiddlewares(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	jwtMgr := jwt.NewJWTManager("test-jwt-secret-key-32-chars-long!!", "test-issuer")
-	token, _ := jwtMgr.IssueAccessEnterprise(1, "user", "user@example.com", time.Hour, 1, "sess-1", "default", []string{"users:read", "webhooks:write"})
+	token, _ := jwtMgr.IssueAccessEnterprise(1, "user", "user@example.com", time.Hour, 1, "sess-1", "default", []string{"users:read"})
 
 	memStore := store.NewInMemoryStore(0)
 	totpLimiter := middleware.NewConcurrencyLimiter(2)
@@ -44,8 +44,6 @@ func TestRoutes_FullFeaturesAndMiddlewares(t *testing.T) {
 		Passkey:             handlers.NewPasskeyHandler(nil),
 		Sessions:            handlers.NewSessionHandler(nil),
 		Admin:               handlers.NewAdminHandler(nil),
-		TrustedDevice:       handlers.NewTrustedDeviceHandler(nil),
-		Webhook:             handlers.NewWebhookHandler(nil),
 		RateLimit:           middleware.NewRateLimiter(100, 100, time.Minute),
 		TOTPCluster:         totpLimiter,
 		JWT:                 jwtMgr,
@@ -119,13 +117,18 @@ func TestRoutes_FullFeaturesAndMiddlewares(t *testing.T) {
 		}
 	}
 
-	// 6. Admin webhook endpoint
-	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/webhooks", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	router.ServeHTTP(w, req)
-	if w.Code == http.StatusNotFound {
-		t.Fatal("expected POST /api/v1/admin/webhooks to be mounted")
+	// 6. Removed v1.0 endpoints must return 404 Not Found
+	for _, removed := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/admin/webhooks"},
+		{http.MethodGet, "/api/v1/auth/trusted-devices"},
+	} {
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(removed.method, removed.path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("expected removed endpoint %s %s to return 404, got %d", removed.method, removed.path, w.Code)
+		}
 	}
 
 	// 7. Regenerate recovery codes endpoint (sudo gated)

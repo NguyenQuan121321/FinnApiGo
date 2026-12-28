@@ -58,7 +58,7 @@ func newTestAuthServiceWithTokens(tokens RefreshTokenRepo, opts ...AuthServiceOp
 		AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour,
 		ResetTTL: 15 * time.Minute, VerifyTTL: time.Hour,
 	}
-	svc := NewAuthService(users, tokens, usedTokens, audit, kv, jwtMgr, cfg, rateLimitCfg, jwtCfg, notify, nil, nil, nil, nil, opts...)
+	svc := NewAuthService(users, tokens, usedTokens, audit, kv, jwtMgr, cfg, rateLimitCfg, jwtCfg, notify, nil, nil, nil, opts...)
 	return svc, users, audit, notify, kv
 }
 
@@ -115,6 +115,39 @@ func TestRegister_RejectsDuplicateEmail(t *testing.T) {
 	events := audit.byEvent(models.AuditEventRegisterDuplicate)
 	if len(events) != 1 {
 		t.Errorf("expected 1 register_duplicate audit event, got %d", len(events))
+	}
+}
+
+func TestRegister_DuplicateUsernameNeverLeaksVictimEmail(t *testing.T) {
+	svc, _, _, audit, notify := newTestAuthService()
+	if _, err := svc.Register(context.Background(), RegisterInput{
+		Username: "victim", Email: "victim@private.example", Password: "Password1", FullName: "Victim Real",
+	}); err != nil {
+		t.Fatalf("first register failed: %v", err)
+	}
+	profile, err := svc.Register(context.Background(), RegisterInput{
+		Username: "victim", Email: "probe@evil.com", Password: "Password1", FullName: "Probe Name",
+	})
+	if err != nil {
+		t.Fatalf("expected neutral 201 success, got %v", err)
+	}
+	if profile.Email != "probe@evil.com" {
+		t.Fatalf("expected caller-submitted email probe@evil.com, got %q", profile.Email)
+	}
+	if strings.Contains(profile.Email, "victim") || profile.FullName != "Probe Name" || profile.ID != 0 {
+		t.Fatalf("duplicate registration leaked victim data or ID: %+v", profile)
+	}
+	time.Sleep(50 * time.Millisecond)
+	notify.mu.Lock()
+	alertTo := notify.lastAlertTo
+	alertCount := notify.alertsSent
+	notify.mu.Unlock()
+	if alertCount != 1 || alertTo != "victim@private.example" {
+		t.Fatalf("expected 1 alert sent to victim@private.example, got count=%d to=%q", alertCount, alertTo)
+	}
+	events := audit.byEvent(models.AuditEventRegisterDuplicate)
+	if len(events) != 1 || events[0].Email != "victim@private.example" {
+		t.Fatalf("expected 1 duplicate audit event targeting owner, got %+v", events)
 	}
 }
 
@@ -613,7 +646,7 @@ func TestResendVerifyEmail_RateLimited(t *testing.T) {
 		VerifyResendWindow:      time.Minute,
 	}
 	svc := NewAuthService(users, tokens, usedTokens, audit, store, jwtMgr,
-		config.AuthConfig{}, rlCfg, config.JWTConfig{VerifyTTL: time.Hour}, notify, nil, nil, nil, nil)
+		config.AuthConfig{}, rlCfg, config.JWTConfig{VerifyTTL: time.Hour}, notify, nil, nil, nil)
 
 	if _, err := svc.Register(context.Background(), RegisterInput{
 		Username: "alice", Email: "alice@example.com", Password: "Password1", FullName: "Alice",
@@ -661,7 +694,7 @@ func newResendTestService(rlCfg config.RateLimitConfig, users *mockUserRepo, aud
 		users, newMockTokenRepo(), newMockUsedTokenRepo(), audit, newMockStore(),
 		jwt.NewJWTManager("test-secret", "test-issuer"),
 		config.AuthConfig{}, rlCfg,
-		config.JWTConfig{VerifyTTL: time.Hour}, notify, nil, nil, nil, nil,
+		config.JWTConfig{VerifyTTL: time.Hour}, notify, nil, nil, nil,
 	)
 }
 
@@ -804,8 +837,8 @@ func TestResendVerifyEmail_DisposableRecordsAudit(t *testing.T) {
 	if len(blocked) == 0 {
 		t.Fatal("expected an audit entry for the disposable-domain rejection")
 	}
-	if blocked[0].Detail != "disposable domain" {
-		t.Errorf("expected detail 'disposable domain', got %q", blocked[0].Detail)
+	if blocked[0].Success {
+		t.Errorf("expected Success=false for disposable-domain rejection")
 	}
 }
 
@@ -859,8 +892,8 @@ func TestListSessions_AfterLogin(t *testing.T) {
 	if sessions[0].DeviceName != "Safari on iPhone" {
 		t.Errorf("first session device = %q, want %q", sessions[0].DeviceName, "Safari on iPhone")
 	}
-	if sessions[0].LocationEstimate != "Unknown" {
-		t.Errorf("default location should be Unknown, got %q", sessions[0].LocationEstimate)
+	if sessions[0].LocationEstimate != "" {
+		t.Errorf("default location should be empty, got %q", sessions[0].LocationEstimate)
 	}
 }
 
@@ -993,8 +1026,8 @@ func TestRefresh_MetadataPopulated(t *testing.T) {
 	if loginRT.DeviceName != "Chrome on Windows" {
 		t.Errorf("device = %q, want %q", loginRT.DeviceName, "Chrome on Windows")
 	}
-	if loginRT.LocationEstimate != "Unknown" {
-		t.Errorf("location = %q, want %q", loginRT.LocationEstimate, "Unknown")
+	if loginRT.LocationEstimate != "" {
+		t.Errorf("location = %q, want empty", loginRT.LocationEstimate)
 	}
 	if loginRT.LastActiveAt.IsZero() {
 		t.Error("LastActiveAt should be set")
@@ -1025,45 +1058,6 @@ func TestRefresh_MetadataPopulated(t *testing.T) {
 	_ = second // consumed
 }
 
-func TestListSessions_WithCustomGeoResolver(t *testing.T) {
-	users := newMockUserRepo()
-	tokens := newMockTokenRepo()
-	usedTokens := newMockUsedTokenRepo()
-	store := newMockStore()
-	audit := &mockAuditRepo{}
-	jwtMgr := jwt.NewJWTManager("test-secret", "test-issuer")
-	notify := &mockNotifier{}
-	geoResolver := mockGeoResolver{loc: "Berlin, DE"}
-
-	svc := NewAuthService(users, tokens, usedTokens, audit, store, jwtMgr,
-		config.AuthConfig{MaxLoginAttempts: 5},
-		config.RateLimitConfig{},
-		config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour},
-		notify, nil, geoResolver, nil, nil,
-	)
-	if _, err := svc.Register(context.Background(), RegisterInput{
-		Username: "alice", Email: "alice@example.com", Password: "Password1", FullName: "Alice",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, _, _, err := svc.Login(context.Background(), LoginInput{
-		Email: "alice@example.com", Password: "Password1",
-	}, "1.2.3.4", "Chrome/120.0")
-	if err != nil {
-		t.Fatalf("login: %v", err)
-	}
-	sessions, err := svc.ListSessions(context.Background(), 1, "")
-	if err != nil {
-		t.Fatalf("ListSessions: %v", err)
-	}
-	if len(sessions) != 1 {
-		t.Fatalf("len=%d, want 1", len(sessions))
-	}
-	if sessions[0].LocationEstimate != "Berlin, DE" {
-		t.Errorf("location = %q, want %q", sessions[0].LocationEstimate, "Berlin, DE")
-	}
-}
-
 // ----- MFA enforcement at login -----
 
 func newMFATestAuthService() (*AuthService, *mockUserRepo, *mockTokenRepo, *mockTOTPRepo, *mockTOTPValidator) {
@@ -1086,7 +1080,7 @@ func newMFATestAuthService() (*AuthService, *mockUserRepo, *mockTokenRepo, *mock
 		AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour,
 		MFAPendingTTL: 5 * time.Minute,
 	}
-	svc := NewAuthService(users, tokens, usedTokens, audit, store, jwtMgr, cfg, rlCfg, jwtCfg, notify, nil, nil, totpRepo, totpVal)
+	svc := NewAuthService(users, tokens, usedTokens, audit, store, jwtMgr, cfg, rlCfg, jwtCfg, notify, nil, totpRepo, totpVal)
 	return svc, users, tokens, totpRepo, totpVal
 }
 
@@ -1248,13 +1242,6 @@ func TestCompleteMFALogin_WrongCode(t *testing.T) {
 		t.Errorf("expected ErrInvalidCode, got %v", err)
 	}
 }
-
-// mockGeoResolver is a test geo.Resolver returning a fixed label.
-type mockGeoResolver struct {
-	loc string
-}
-
-func (m mockGeoResolver) Resolve(_ context.Context, _ string) string { return m.loc }
 
 // TestResetPassword_SingleUse_SurvivesStoreFlush_C8 — C8 regression: the
 // volatile store alone must not decide single-use. After a successful reset,
@@ -1485,7 +1472,7 @@ func TestResetPassword_StoreOutage_SingleUseStillFailClosed_A1(t *testing.T) {
 	cfg := config.AuthConfig{MaxLoginAttempts: 5, LoginLockoutDuration: time.Minute, BcryptCost: hash.MinCost}
 	rlCfg := config.RateLimitConfig{LoginPerAccountMax: 10000, LoginWindow: time.Minute}
 	jwtCfg := config.JWTConfig{AccessTTL: time.Minute, RefreshTTL: time.Hour, ResetTTL: time.Minute, VerifyTTL: time.Hour}
-	svc := NewAuthService(users, tokens, usedTokens, audit, failingStore{}, jwtMgr, cfg, rlCfg, jwtCfg, notify, nil, nil, nil, nil)
+	svc := NewAuthService(users, tokens, usedTokens, audit, failingStore{}, jwtMgr, cfg, rlCfg, jwtCfg, notify, nil, nil, nil)
 
 	if _, err := svc.Register(context.Background(), RegisterInput{
 		Username: "gina", Email: "gina@example.com", Password: "Password1", FullName: "G",

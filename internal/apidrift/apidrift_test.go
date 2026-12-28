@@ -64,8 +64,6 @@ func buildRealRouter() *gin.Engine {
 		Sessions:            handlers.NewSessionHandler(nil),
 		Passkey:             handlers.NewPasskeyHandler(nil),
 		Admin:               handlers.NewAdminHandler(nil),
-		TrustedDevice:       handlers.NewTrustedDeviceHandler(nil),
-		Webhook:             handlers.NewWebhookHandler(nil),
 		RateLimit:           middleware.NewRateLimiter(100, 200, time.Minute),
 		MaxRequestBodyBytes: 1 << 20,
 		Metrics:             metrics.Handler(nil),

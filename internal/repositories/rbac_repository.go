@@ -77,6 +77,26 @@ func (r *RBACRepository) AssignRoleToUser(ctx context.Context, userID, roleID ui
 	})
 }
 
+// AssignRoleByName assigns a tenant-scoped role by name to a user without
+// bumping auth_epoch (intended for initial default-role assignment on signup).
+// If the role does not exist in the caller's tenant, it returns nil safely.
+func (r *RBACRepository) AssignRoleByName(ctx context.Context, userID uint, roleName string) error {
+	db := database.FromContext(ctx, r.db)
+	if err := requireOwner(db, ctx, userID); err != nil {
+		return err
+	}
+	var role models.Role
+	if err := db.Where("tenant_id = ? AND name = ?", tenant.FromContext(ctx), roleName).First(&role).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	var ur models.UserRole
+	return db.Where("user_id = ? AND role_id = ?", userID, role.ID).
+		FirstOrCreate(&ur, models.UserRole{UserID: userID, RoleID: role.ID}).Error
+}
+
 // GetUserPermissions returns all permission names granted to a user across all their roles.
 func (r *RBACRepository) GetUserPermissions(ctx context.Context, userID uint) ([]string, error) {
 	var permNames []string

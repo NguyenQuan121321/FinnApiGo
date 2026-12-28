@@ -12,8 +12,6 @@ import (
 	"github.com/google/uuid"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
-	otelgin "go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
-	oteltrace "go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
 	"github.com/finnapigo/finnapigo/internal/handlers"
@@ -50,13 +48,9 @@ type Deps struct {
 	// credential change (A7); typically services.AuthService.CurrentPwdVersion.
 	// Nil disables the check.
 	PwdVersion middleware.VersionSource
-	// Passkey serves the WebAuthn ceremonies (Phase 9). Nil = endpoints not
-	// registered (passkeys disabled — the only approved API extension).
+	// Passkey serves the WebAuthn ceremonies (deferred to v2.0). Nil = endpoints not
+	// registered.
 	Passkey *handlers.PasskeyHandler
-	// Tracing installs the otelgin middleware (O1) so every request carries a
-	// span context; O2's request-log enrichment reads it. Enable it whenever
-	// a TracerProvider is configured — it is a no-op provider when unset.
-	Tracing bool
 	// CORSAllowedOrigins is the strict browser-origin allowlist for
 	// cross-origin API calls (web frontends, test harnesses). Empty = no
 	// CORS behavior.
@@ -70,10 +64,6 @@ type Deps struct {
 	Store store.Store
 	// Admin handles tenant administration endpoints (P2.3).
 	Admin *handlers.AdminHandler
-	// TrustedDevice handles trusted-device remember-me endpoints (P2.4).
-	TrustedDevice *handlers.TrustedDeviceHandler
-	// Webhook handles webhook registration endpoints (P2.5).
-	Webhook *handlers.WebhookHandler
 	// RBACChecker checks dynamic permissions for RequirePermission (P2.2).
 	RBACChecker middleware.RBACPermissionChecker
 }
@@ -98,11 +88,6 @@ func Register(deps Deps) *gin.Engine {
 	// through to a 404.
 	if len(deps.CORSAllowedOrigins) > 0 {
 		r.Use(middleware.CORS(deps.CORSAllowedOrigins))
-	}
-	// O1 — the span must start BEFORE requestLogger so the log line (emitted
-	// after c.Next()) can carry the span's trace_id/span_id (O2).
-	if deps.Tracing {
-		r.Use(otelgin.Middleware("finnapigo"))
 	}
 	r.Use(requestLogger())
 	// A3 — baseline security headers on every response: nosniff, no-referrer,
@@ -202,12 +187,6 @@ func Register(deps Deps) *gin.Engine {
 		authed.DELETE("/sessions/:id", deps.Sessions.Revoke)
 	}
 
-	// ---- Trusted devices (P2.4) ----
-	if deps.TrustedDevice != nil {
-		authed.GET("/trusted-devices", deps.RateLimit.Handler(), deps.TrustedDevice.ListDevices)
-		authed.DELETE("/trusted-devices/:id", deps.RateLimit.Handler(), deps.TrustedDevice.RevokeDevice)
-	}
-
 	// ---- MFA login-verify (mfa_pending token ONLY) ----
 	// POST /api/v1/auth/mfa/login-verify — complete login via TOTP code.
 	// Uses MFAPendingMiddleware which accepts ONLY mfa_pending JWTs,
@@ -280,11 +259,6 @@ func Register(deps Deps) *gin.Engine {
 		admin.POST("/users/:id/force-logout", middleware.RequirePermission("users:write", deps.RBACChecker), deps.Admin.ForceLogout)
 		admin.GET("/sessions", middleware.RequirePermission("sessions:read", deps.RBACChecker), deps.Admin.ListSessions)
 		admin.GET("/audit-log/export", middleware.RequirePermission("audit:export", deps.RBACChecker), deps.Admin.ExportAuditLog)
-
-		// Webhook endpoint management (P2.5)
-		if deps.Webhook != nil {
-			admin.POST("/webhooks", middleware.RequirePermission("webhooks:write", deps.RBACChecker), deps.Webhook.CreateEndpoint)
-		}
 	}
 
 	return r
@@ -365,9 +339,6 @@ func requestLogger() gin.HandlerFunc {
 		// particular) read the same resolution via c.ClientIP() themselves.
 		status := c.Writer.Status()
 		latency := time.Since(start)
-		// O2 — correlate the log line with the request span. With tracing
-		// enabled (or an incoming traceparent) the fields carry the same
-		// trace/span IDs the span exports; otherwise they are omitted.
 		args := []any{
 			"method", c.Request.Method,
 			"path", c.Request.URL.Path,
@@ -375,9 +346,6 @@ func requestLogger() gin.HandlerFunc {
 			"latency_ms", latency.Milliseconds(),
 			"client_ip", c.ClientIP(),
 			"rid", requestID,
-		}
-		if sc := oteltrace.SpanContextFromContext(c.Request.Context()); sc.IsValid() {
-			args = append(args, "trace_id", sc.TraceID().String(), "span_id", sc.SpanID().String())
 		}
 		// 5xx responses carry the server-side reason — surface it, otherwise
 		// an internal failure is invisible behind the bare status code.

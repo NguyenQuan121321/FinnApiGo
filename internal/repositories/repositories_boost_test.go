@@ -23,15 +23,13 @@ func fullTestDB(t *testing.T) *gorm.DB {
 	err = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.OAuthIdentity{},
 		&models.PasskeyCredential{},
 		&models.TOTPDevice{},
 		&models.RecoveryCode{},
 		&models.Session{},
-		&models.TrustedDevice{},
-		&models.WebhookEndpoint{},
 		&models.Role{},
 		&models.Permission{},
 		&models.UserRole{},
@@ -357,15 +355,9 @@ func TestRepositories_NotFoundAndEdgeBranches(t *testing.T) {
 func TestAuditRepository_Advanced(t *testing.T) {
 	ctx := context.Background()
 	db := fullTestDB(t)
-	repo := NewAuditRepository(db, WithAuditKeys(durableKeys(t, "k1", "k1")))
+	repo := NewAuditRepository(db)
 
-	// 1. VerifyChain on empty tenant
-	ok, err := repo.VerifyChain(tenant.WithTenant(ctx, "empty-tenant"), "empty-tenant")
-	if err != nil || !ok {
-		t.Fatalf("VerifyChain on empty tenant failed: ok=%v, err=%v", ok, err)
-	}
-
-	// 2. Record 2 entries with custom key
+	// Record 2 entries scoped to tenant-audit
 	tCtx := tenant.WithTenant(ctx, "tenant-audit")
 	u := testUser(t, db)
 	repo.Record(tCtx, &models.AuditLog{
@@ -383,13 +375,7 @@ func TestAuditRepository_Advanced(t *testing.T) {
 		Detail:  "second",
 	})
 
-	// 3. VerifyChain on tenant-audit (should pass)
-	ok, err = repo.VerifyChain(tCtx, "")
-	if err != nil || !ok {
-		t.Fatalf("VerifyChain on valid chain failed: ok=%v, err=%v", ok, err)
-	}
-
-	// 4. FindAllPaginated (with and without explicit tenant)
+	// FindAllPaginated (with and without explicit tenant)
 	logs, total, err := repo.FindAllPaginated(tCtx, "", 1, 10)
 	if err != nil || total != 2 || len(logs) != 2 {
 		t.Fatalf("FindAllPaginated tenant from context failed: total=%d, len=%d, err=%v", total, len(logs), err)
@@ -399,7 +385,7 @@ func TestAuditRepository_Advanced(t *testing.T) {
 		t.Fatalf("FindAllPaginated default pagination failed: total=%d, len=%d, err=%v", total, len(logs), err)
 	}
 
-	// 5. StreamAll (with and without explicit tenant)
+	// StreamAll (with and without explicit tenant)
 	all, err := repo.StreamAll(tCtx, "")
 	if err != nil || len(all) != 2 {
 		t.Fatalf("StreamAll from context failed: len=%d, err=%v", len(all), err)
@@ -408,28 +394,10 @@ func TestAuditRepository_Advanced(t *testing.T) {
 	if err != nil || len(all) != 2 {
 		t.Fatalf("StreamAll explicit tenant failed: len=%d, err=%v", len(all), err)
 	}
-
-	// 6. PurgeOlderThan
-	purged, err := repo.PurgeOlderThan(ctx, time.Now().Add(-time.Hour))
-	if err == nil || purged != 0 {
-		t.Fatalf("PurgeOlderThan unexpected: purged=%d, err=%v", purged, err)
-	}
-
-	// 7. Tamper with record to trigger VerifyChain failure
-	db.Model(&models.AuditLog{}).Where("id = ?", all[0].ID).Update("prev_hash", "tampered-prev-hash")
-	ok, err = repo.VerifyChain(tCtx, "tenant-audit")
-	if ok || err == nil {
-		t.Fatalf("expected VerifyChain to fail on tampered prev_hash, got ok=%v, err=%v", ok, err)
-	}
-
-	// Reset prev_hash and tamper record_hash
-	db.Model(&models.AuditLog{}).Where("id = ?", all[0].ID).Updates(map[string]any{
-		"prev_hash":   all[0].PrevHash,
-		"record_hash": "bad-record-hash",
-	})
-	ok, err = repo.VerifyChain(tCtx, "tenant-audit")
-	if ok || err == nil {
-		t.Fatalf("expected VerifyChain to fail on tampered record_hash, got ok=%v, err=%v", ok, err)
+	for _, entry := range all {
+		if entry.Sequence != nil || entry.Email != "" || entry.Detail != "" || entry.RecordHash != "" {
+			t.Fatalf("expected clean direct audit entry, got %+v", entry)
+		}
 	}
 }
 
@@ -681,116 +649,6 @@ func TestPasskeyRepository_AllBranches(t *testing.T) {
 	}
 }
 
-func TestTrustedDeviceRepository_AllBranches(t *testing.T) {
-	ctx := context.Background()
-	db := fullTestDB(t)
-	repo := NewTrustedDeviceRepository(db)
-	u := testUser(t, db)
-
-	// FindByDeviceHash missing
-	if dev, err := repo.FindByDeviceHash(ctx, "nonexistent-hash"); err != nil || dev != nil {
-		t.Fatalf("FindByDeviceHash missing failed: got %v, err=%v", dev, err)
-	}
-
-	dev := &models.TrustedDevice{
-		UserID:     u.ID,
-		DeviceHash: "dev-hash-1",
-		DeviceName: "MacBook Pro",
-		ExpiresAt:  time.Now().Add(time.Hour),
-	}
-	if err := repo.Create(ctx, dev); err != nil {
-		t.Fatal(err)
-	}
-
-	found, err := repo.FindByDeviceHash(ctx, "dev-hash-1")
-	if err != nil || found == nil {
-		t.Fatalf("FindByDeviceHash found failed: got %v, err=%v", found, err)
-	}
-
-	if err := repo.TouchUsage(ctx, found.ID, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-
-	list, err := repo.ListByUser(ctx, u.ID)
-	if err != nil || len(list) != 1 {
-		t.Fatalf("ListByUser failed: len=%d, err=%v", len(list), err)
-	}
-
-	// Revoke found
-	if err := repo.Revoke(ctx, found.ID, u.ID); err != nil {
-		t.Fatalf("Revoke found failed: %v", err)
-	}
-
-	// Revoke missing
-	if err := repo.Revoke(ctx, 999999, u.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
-		t.Fatalf("expected ErrRecordNotFound, got %v", err)
-	}
-}
-
-func TestWebhookRepository_AllBranches(t *testing.T) {
-	ctx := context.Background()
-	db := fullTestDB(t)
-	_ = db.AutoMigrate(&models.WebhookDelivery{})
-	repo := NewWebhookRepository(db)
-
-	tCtx := tenant.WithTenant(ctx, "webhook-tenant")
-	ep1 := &models.WebhookEndpoint{
-		ID:       "ep-1",
-		URL:      "https://example.com/wh1",
-		Secret:   "secret-1",
-		Events:   "user.login, user.logout",
-		IsActive: true,
-	}
-	if err := repo.CreateEndpoint(tCtx, ep1); err != nil {
-		t.Fatal(err)
-	}
-
-	epWildcard := &models.WebhookEndpoint{
-		ID:       "ep-2",
-		URL:      "https://example.com/wh2",
-		Secret:   "secret-2",
-		Events:   "*",
-		IsActive: true,
-	}
-	if err := repo.CreateEndpoint(tCtx, epWildcard); err != nil {
-		t.Fatal(err)
-	}
-
-	// FindActiveEndpointsByEvent from context and wildcard matching
-	matches, err := repo.FindActiveEndpointsByEvent(tCtx, "", "user.login")
-	if err != nil || len(matches) != 2 {
-		t.Fatalf("FindActiveEndpointsByEvent login expected 2 matches, got %d, err=%v", len(matches), err)
-	}
-
-	matchesOther, err := repo.FindActiveEndpointsByEvent(tCtx, "webhook-tenant", "payment.created")
-	if err != nil || len(matchesOther) != 1 {
-		t.Fatalf("FindActiveEndpointsByEvent wildcard expected 1 match, got %d, err=%v", len(matchesOther), err)
-	}
-
-	// Deliveries
-	deliv := &models.WebhookDelivery{
-		ID:         "deliv-1",
-		EndpointID: ep1.ID,
-		Event:      "user.login",
-		Payload:    "{}",
-		Status:     "pending",
-		Attempts:   0,
-	}
-	if err := repo.CreateDelivery(ctx, deliv); err != nil {
-		t.Fatal(err)
-	}
-
-	pending, err := repo.GetPendingDeliveries(ctx, 10)
-	if err != nil || len(pending) != 1 {
-		t.Fatalf("GetPendingDeliveries failed: len=%d, err=%v", len(pending), err)
-	}
-
-	statusOk := 200
-	if err := repo.UpdateDeliveryStatus(ctx, "deliv-1", "success", 1, nil, &statusOk, ""); err != nil {
-		t.Fatalf("UpdateDeliveryStatus failed: %v", err)
-	}
-}
-
 func TestRBACRepository_RolesAndPerms(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), "rbac-tenant")
 	db := fullTestDB(t)
@@ -929,14 +787,7 @@ func TestRepositories_ExtraCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 5. AuditRepository with empty hmacKey and already-set RecordHash
-	noKeyRepo := NewAuditRepository(db, WithAuditKeys(durableKeys(t, "k1", "k1")))
-	noKeyRepo.Record(ctx, &models.AuditLog{
-		Event:      models.AuditEventLogin,
-		RecordHash: "precomputed",
-	})
-
-	// 6. AuditRepository error paths via cancelled context
+	// 5. AuditRepository error paths via cancelled context
 	cancCtx, cancel := context.WithCancel(ctx)
 	cancel()
 
@@ -944,6 +795,5 @@ func TestRepositories_ExtraCoverage(t *testing.T) {
 	_ = auditRepo.BatchInsert(cancCtx, []*models.AuditLog{{Event: "fail"}})
 	_, _, _ = auditRepo.FindAllPaginated(cancCtx, "any", 1, 10)
 	_, _ = auditRepo.StreamAll(cancCtx, "any")
-	_, _ = auditRepo.VerifyChain(cancCtx, "any")
 	_, _, _ = auditRepo.FindByUserIDPaginated(cancCtx, 1, 1, 10)
 }

@@ -2,14 +2,15 @@ package services_test
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
-	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/finnapigo/finnapigo/internal/config"
 	"github.com/finnapigo/finnapigo/internal/models"
 	"github.com/finnapigo/finnapigo/internal/services"
+	"github.com/finnapigo/finnapigo/internal/tenant"
 )
 
 type mockBatchInserter struct {
@@ -47,6 +48,16 @@ func (m *mockAuditRepo) StreamAll(ctx context.Context, tenantID string) ([]model
 	return out, nil
 }
 
+type mockBoundedAuditRepo struct {
+	mockAuditRepo
+	gotLimit int
+}
+
+func (m *mockBoundedAuditRepo) StreamBounded(ctx context.Context, tenantID string, limit int) ([]models.AuditLog, error) {
+	m.gotLimit = limit
+	return m.StreamAll(ctx, tenantID)
+}
+
 func TestAsyncAuditWriter(t *testing.T) {
 	repo := &mockAuditRepo{}
 	inserter := &mockBatchInserter{}
@@ -57,13 +68,11 @@ func TestAsyncAuditWriter(t *testing.T) {
 
 	writer := services.NewAsyncAuditWriter(repo, inserter, cfg)
 
-	// Record several entries
 	entriesToRecord := 7
 	for i := 0; i < entriesToRecord; i++ {
 		writer.Record(context.Background(), &models.AuditLog{Event: "test"})
 	}
 
-	// Close should flush everything
 	writer.Close()
 
 	if len(inserter.inserted) != entriesToRecord {
@@ -75,25 +84,25 @@ func TestAsyncAuditWriter_SyncMode(t *testing.T) {
 	repo := &mockAuditRepo{}
 	inserter := &mockBatchInserter{}
 	cfg := config.AuditConfig{
-		BufferSize: 0, // 0 triggers sync mode
+		BufferSize: 0,
 	}
 
 	writer := services.NewAsyncAuditWriter(repo, inserter, cfg)
-
-	writer.Record(context.Background(), &models.AuditLog{Event: "test_sync"})
-
+	ctx := tenant.WithTenant(context.Background(), "tenant-sync")
+	writer.Record(ctx, &models.AuditLog{Event: "test_sync"})
 	writer.Close()
 
 	if len(repo.recorded) != 1 {
 		t.Fatalf("expected 1 recorded, got %d", len(repo.recorded))
+	}
+	if repo.recorded[0].TenantID != "tenant-sync" || repo.recorded[0].Sequence != nil {
+		t.Fatalf("unexpected sync entry: %+v", repo.recorded[0])
 	}
 	if len(inserter.inserted) != 0 {
 		t.Fatalf("expected 0 inserted via batch, got %d", len(inserter.inserted))
 	}
 }
 
-// gatingInserter blocks inside its FIRST BatchInsert call until released,
-// letting tests pin the worker deterministically while the buffer overflows.
 type gatingInserter struct {
 	entered  chan struct{}
 	release  chan struct{}
@@ -110,8 +119,6 @@ func (g *gatingInserter) BatchInsert(ctx context.Context, entries []*models.Audi
 	return len(entries)
 }
 
-// TestAsyncAuditWriter_CountsDroppedEntries_A6 — A6: entries dropped on a
-// full buffer must be counted in AuditDroppedEntries, not just logged.
 func TestAsyncAuditWriter_CountsDroppedEntries_A6(t *testing.T) {
 	repo := &mockAuditRepo{}
 	gate := &gatingInserter{entered: make(chan struct{}), release: make(chan struct{})}
@@ -119,8 +126,7 @@ func TestAsyncAuditWriter_CountsDroppedEntries_A6(t *testing.T) {
 
 	before := services.AuditDroppedEntries.Load()
 	writer.Record(context.Background(), &models.AuditLog{Event: "first"})
-	<-gate.entered // worker is now blocked inside BatchInsert
-	// Buffer holds 2; of the next 5 entries exactly 3 must be dropped.
+	<-gate.entered
 	for i := 0; i < 5; i++ {
 		writer.Record(context.Background(), &models.AuditLog{Event: "overflow"})
 	}
@@ -132,35 +138,59 @@ func TestAsyncAuditWriter_CountsDroppedEntries_A6(t *testing.T) {
 	}
 }
 
-// TestAsyncAuditWriter_TruncatesDetail_A6 — A6: Detail longer than the
-// audit_logs.detail column (500) must be truncated at the writer so a long
-// message cannot fail the batch INSERT. Truncation lands on a rune boundary.
-func TestAsyncAuditWriter_TruncatesDetail_A6(t *testing.T) {
+func TestAsyncAuditWriter_PreservesTenantAndStripsPII(t *testing.T) {
 	repo := &mockAuditRepo{}
 	inserter := &mockBatchInserter{}
 	writer := services.NewAsyncAuditWriter(repo, inserter, config.AuditConfig{BufferSize: 4, FlushBatch: 2})
 
-	long := make([]byte, 2000)
-	for i := range long {
-		long[i] = 'x'
-	}
-	multibyte := string(long) + strings.Repeat("é", 10) // overlong AND multibyte tail
-	writer.Record(context.Background(), &models.AuditLog{Event: "trunc", Detail: multibyte})
+	ctx := tenant.WithTenant(context.Background(), "tenant-alpha")
+	writer.Record(ctx, &models.AuditLog{
+		Event:     models.AuditEventLoginFailed,
+		Email:     "victim@example.com",
+		IPAddress: "198.51.100.4",
+		Detail:    "password=secret",
+		Success:   false,
+	})
 	writer.Close()
 
 	if len(inserter.inserted) != 1 {
 		t.Fatalf("inserted %d entries, want 1", len(inserter.inserted))
 	}
-	d := inserter.inserted[0].Detail
-	if len(d) > 500 {
-		t.Fatalf("Detail length = %d, want <= 500", len(d))
+	got := inserter.inserted[0]
+	if got.TenantID != "tenant-alpha" {
+		t.Fatalf("TenantID = %q, want tenant-alpha", got.TenantID)
 	}
-	if !utf8.ValidString(d) {
-		t.Fatal("truncated Detail must remain valid UTF-8")
+	if got.Sequence != nil {
+		t.Fatalf("Sequence = %v, want nil", *got.Sequence)
+	}
+	if _, err := uuid.Parse(got.EventID); err != nil {
+		t.Fatalf("EventID %q is not a valid UUID: %v", got.EventID, err)
+	}
+	if got.Email != "" || got.IPAddress != "" || got.Detail != "" {
+		t.Fatalf("expected PII stripped, got %+v", got)
 	}
 }
 
-// lossyInserter reports one fewer insert than attempted.
+func TestAsyncAuditWriter_StreamBoundedDelegation(t *testing.T) {
+	bounded := &mockBoundedAuditRepo{}
+	writer := services.NewAsyncAuditWriter(bounded, nil, config.AuditConfig{BufferSize: 0})
+	if _, err := writer.StreamBounded(context.Background(), "default", 42); err != nil {
+		t.Fatalf("StreamBounded failed: %v", err)
+	}
+	if bounded.gotLimit != 42 {
+		t.Fatalf("gotLimit = %d, want 42", bounded.gotLimit)
+	}
+
+	plain := &mockAuditRepo{
+		recorded: []*models.AuditLog{{Event: "a"}, {Event: "b"}, {Event: "c"}},
+	}
+	writerPlain := services.NewAsyncAuditWriter(plain, nil, config.AuditConfig{BufferSize: 0})
+	rows, err := writerPlain.StreamBounded(context.Background(), "default", 2)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("fallback StreamBounded got len=%d err=%v, want 2, nil", len(rows), err)
+	}
+}
+
 type lossyInserter struct{ attempted, reported int }
 
 func (l *lossyInserter) BatchInsert(ctx context.Context, entries []*models.AuditLog) int {
@@ -169,8 +199,6 @@ func (l *lossyInserter) BatchInsert(ctx context.Context, entries []*models.Audit
 	return len(entries) - 1
 }
 
-// TestAsyncAuditWriter_CountsInsertLosses_A6 — A6: rows the batch INSERT
-// failed to persist must be counted and logged, not silently disappear.
 func TestAsyncAuditWriter_CountsInsertLosses_A6(t *testing.T) {
 	repo := &mockAuditRepo{}
 	lossy := &lossyInserter{}

@@ -104,7 +104,8 @@ func (h *MFAHandler) VerifyTOTP(c *gin.Context) {
 		return
 	}
 	var req TOTPCodeRequest
-	if !bindJSON(c, &req) {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Respond(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
 	codes, err := h.totp.VerifyEnable(c.Request.Context(), uid, req.Code)
@@ -136,7 +137,8 @@ func (h *MFAHandler) ValidateTOTP(c *gin.Context) {
 		return
 	}
 	var req TOTPCodeRequest
-	if !bindJSON(c, &req) {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Respond(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
 	if err := h.totp.Validate(c.Request.Context(), uid, req.Code); err != nil {
@@ -172,7 +174,8 @@ func (h *MFAHandler) ViewRecoveryCodes(c *gin.Context) {
 		return
 	}
 	var req TOTPCodeRequest
-	if !bindJSON(c, &req) {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Respond(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
 	codes, err := h.totp.ViewRecoveryCodes(c.Request.Context(), uid, req.Code)

@@ -154,6 +154,100 @@ func TestAuthHandlerBoundaryCases(t *testing.T) {
 	}
 }
 
+func TestAuthHandler_Register_DuplicateAntiEnumeration(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	seen := map[string]bool{}
+	h := NewAuthHandler(&fakeRegisterAntiEnumService{seen: seen}, nil)
+	r := gin.New()
+	r.POST("/register", h.Register)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	w1 := post(`{"username":"victim","email":"victim@private.example","password":"Password1!","fullName":"Victim Real"}`)
+	if w1.Code != http.StatusCreated {
+		t.Fatalf("first register status=%d body=%s", w1.Code, w1.Body.String())
+	}
+	w2 := post(`{"username":"victim","email":"probe@evil.com","password":"Password1!","fullName":"Probe Name"}`)
+	if w2.Code != http.StatusCreated {
+		t.Fatalf("duplicate register status=%d body=%s", w2.Code, w2.Body.String())
+	}
+	if strings.Contains(w2.Body.String(), "victim@private.example") {
+		t.Fatalf("duplicate response body leaked victim email: %s", w2.Body.String())
+	}
+	for k, vals := range w2.Header() {
+		for _, v := range vals {
+			if strings.Contains(v, "victim@private.example") {
+				t.Fatalf("duplicate response header %s leaked victim email: %s", k, v)
+			}
+		}
+	}
+
+	var env1, env2 struct {
+		Data struct {
+			Profile map[string]any `json:"profile"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w1.Body.Bytes(), &env1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(w2.Body.Bytes(), &env2); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasID := env1.Data.Profile["id"]; hasID {
+		t.Fatalf("fresh register response must omit id: %+v", env1.Data.Profile)
+	}
+	if _, hasID := env2.Data.Profile["id"]; hasID {
+		t.Fatalf("duplicate register response must omit id: %+v", env2.Data.Profile)
+	}
+	if env2.Data.Profile["email"] != "probe@evil.com" {
+		t.Fatalf("duplicate response email=%v, want probe@evil.com", env2.Data.Profile["email"])
+	}
+	if len(env1.Data.Profile) != len(env2.Data.Profile) {
+		t.Fatalf("profile key mismatch: fresh=%+v dup=%+v", env1.Data.Profile, env2.Data.Profile)
+	}
+	for k := range env1.Data.Profile {
+		if _, ok := env2.Data.Profile[k]; !ok {
+			t.Fatalf("duplicate profile missing key %q", k)
+		}
+	}
+}
+
+type fakeRegisterAntiEnumService struct {
+	fakeAuthService
+	seen map[string]bool
+}
+
+func (f *fakeRegisterAntiEnumService) Register(_ context.Context, in services.RegisterInput) (services.UserProfile, error) {
+	if f.seen[in.Username] {
+		return services.UserProfile{
+			Username:        in.Username,
+			Email:           in.Email,
+			FullName:        in.FullName,
+			Role:            "user",
+			IsActive:        true,
+			IsEmailVerified: false,
+			CreatedAt:       time.Now().UTC(),
+		}, nil
+	}
+	f.seen[in.Username] = true
+	return services.UserProfile{
+		ID:              42,
+		Username:        in.Username,
+		Email:           in.Email,
+		FullName:        in.FullName,
+		Role:            "user",
+		IsActive:        true,
+		IsEmailVerified: false,
+		CreatedAt:       time.Now().UTC(),
+	}, nil
+}
+
 func TestProtectedHandlersRejectMissingIdentity(t *testing.T) {
 	auth := NewAuthHandler(fakeAuthService{}, nil)
 	for _, h := range []gin.HandlerFunc{auth.Me, auth.ChangePassword, auth.SetPassword, auth.LogoutAll} {
@@ -271,39 +365,6 @@ func TestTOTPHandlers(t *testing.T) {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 			}
 		})
-	}
-}
-
-func TestTOTPHandlers_BodySizeGuard(t *testing.T) {
-	uid := uint(1)
-	h := NewMFAHandler(fakeTOTPService{}, nil, 0)
-
-	// Body > 1 KiB should be rejected with 413.
-	bigBody := `{"code":"` + strings.Repeat("A", 2048) + `"}`
-	w := serve(t, h.ValidateTOTP, bigBody, &uid)
-	if w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized body: status=%d body=%s", w.Code, w.Body.String())
-	}
-}
-
-// TestTOTPHandlers_BodyExactlyAtLimit pins the off-by-one: a body of exactly
-// maxTOTPBody bytes must NOT be rejected as oversized (only > the cap is).
-// It fails validation later (code exceeds max=128), which still proves the
-// size guard let it through.
-func TestTOTPHandlers_BodyExactlyAtLimit(t *testing.T) {
-	uid := uint(1)
-	h := NewMFAHandler(fakeTOTPService{}, nil, 0)
-
-	body := `{"code":"` + strings.Repeat("A", maxTOTPBody-len(`{"code":""}`)) + `"}`
-	if len(body) != maxTOTPBody {
-		t.Fatalf("test setup: body is %d bytes, want %d", len(body), maxTOTPBody)
-	}
-	w := serve(t, h.ValidateTOTP, body, &uid)
-	if w.Code == http.StatusRequestEntityTooLarge {
-		t.Fatalf("body exactly at the limit must not be 413: %s", w.Body.String())
-	}
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 from validation, got %d body=%s", w.Code, w.Body.String())
 	}
 }
 

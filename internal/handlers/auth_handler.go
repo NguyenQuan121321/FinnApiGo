@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/finnapigo/finnapigo/internal/audit"
 	"github.com/finnapigo/finnapigo/internal/middleware"
 	"github.com/finnapigo/finnapigo/internal/response"
 	"github.com/finnapigo/finnapigo/internal/services"
@@ -97,7 +96,18 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 	// §1.1 — verification token is NO LONGER in the response; it is emailed.
-	response.Respond(c, http.StatusCreated, "account created", RegisterResponse{Profile: profile})
+	// Omit database ID from registration responses to preserve anti-enumeration.
+	response.Respond(c, http.StatusCreated, "account created", RegisterResponse{
+		Profile: RegisterProfile{
+			Username:        profile.Username,
+			Email:           profile.Email,
+			FullName:        profile.FullName,
+			Role:            profile.Role,
+			IsActive:        profile.IsActive,
+			IsEmailVerified: profile.IsEmailVerified,
+			CreatedAt:       profile.CreatedAt,
+		},
+	})
 }
 
 // Login godoc
@@ -155,7 +165,8 @@ func (h *AuthHandler) CompleteMFALogin(c *gin.Context) {
 		return
 	}
 	var req MFALoginVerifyRequest
-	if !bindJSON(c, &req) {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Respond(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
 	pair, profile, err := h.svc.CompleteMFALogin(c.Request.Context(), services.CompleteMFALoginInput{
@@ -248,7 +259,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 // ForgotPassword godoc
 //
 //	@Summary      Request a password-reset email
-//	@Description  Responds identically regardless of account existence: neutral 200 normally, or 503 when required durable audit admission is unavailable. A reset link is emailed only when the account exists and admission succeeds.
+//	@Description  Responds with a neutral 200 regardless of account existence. A reset link is emailed only when the account exists.
 //	@Tags         Auth
 //	@Accept       json
 //	@Produce      json
@@ -256,7 +267,6 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 //	@Success      200 {object} swagger.NullDataEnvelope
 //	@Failure      400 {object} swagger.ErrorEnvelope
 //	@Failure      429 {object} swagger.ErrorEnvelope
-//	@Failure      503 {object} swagger.ErrorEnvelope
 //	@Router       /api/v1/auth/forgot-password [post]
 func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	var req ForgotPasswordRequest
@@ -264,10 +274,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 		response.Respond(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
-	if err := h.svc.ForgotPassword(c.Request.Context(), req.Email, clientIP(c)); errors.Is(err, audit.ErrUnavailable) {
-		respondError(c, err)
-		return
-	}
+	_ = h.svc.ForgotPassword(c.Request.Context(), req.Email, clientIP(c))
 
 	response.Respond(c, http.StatusOK, "if the email exists, a reset link has been sent", nil)
 }
@@ -427,7 +434,7 @@ func (h *AuthHandler) VerifyEmail(c *gin.Context) {
 // ResendVerifyEmail godoc
 //
 //	@Summary      Resend the verification email
-//	@Description  Responds identically for unknown, verified and unverified accounts: neutral 200 normally, 503 when required durable audit admission fails, or 429 when rate limited. A link is sent only to unverified existing accounts after admission succeeds.
+//	@Description  Responds identically for unknown, verified and unverified accounts: neutral 200 normally, or 429 when rate limited. A link is sent only to unverified existing accounts.
 //	@Tags         Auth
 //	@Accept       json
 //	@Produce      json
@@ -435,7 +442,6 @@ func (h *AuthHandler) VerifyEmail(c *gin.Context) {
 //	@Success      200 {object} swagger.NullDataEnvelope
 //	@Failure      400 {object} swagger.ErrorEnvelope
 //	@Failure      429 {object} swagger.ErrorEnvelope
-//	@Failure      503 {object} swagger.ErrorEnvelope
 //	@Router       /api/v1/auth/resend-verification [post]
 func (h *AuthHandler) ResendVerifyEmail(c *gin.Context) {
 	var req ResendVerifyEmailRequest
@@ -448,7 +454,7 @@ func (h *AuthHandler) ResendVerifyEmail(c *gin.Context) {
 	// Normal outcomes — unknown email, already verified, transient
 	// notifier failure — returns the identical message so the endpoint never
 	// reveals whether the email exists (OWASP ASVS V3.2 anti-enumeration).
-	if errors.Is(err, services.ErrRateLimited) || errors.Is(err, audit.ErrUnavailable) {
+	if errors.Is(err, services.ErrRateLimited) {
 		respondError(c, err)
 		return
 	}

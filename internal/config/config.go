@@ -110,6 +110,8 @@ func (d DBConfig) DSN() string {
 type JWTConfig struct {
 	Algorithm, KeyID, PreviousKeyID, PreviousLastIssued                                  string
 	StateSecret, StateKeyID, StatePreviousSecret, StatePreviousKeyID, StatePreviousUntil string
+	IdentityTrustProxyTLS                                                                bool
+	IdentityIntrospectRPS                                                                int
 	Secret                                                                               string
 	// PreviousSecret (env JWT_SECRET_PREVIOUS) optionally holds the prior
 	// JWT secret during a rotation (K2): new tokens are signed with Secret,
@@ -212,9 +214,6 @@ type RedisConfig struct {
 type SecurityConfig struct {
 	// MaxRequestBodyBytes caps every request body (§5) to prevent large-payload DoS.
 	MaxRequestBodyBytes int64
-	// MaxPasswordLength is retained for deployment compatibility. Password
-	// validation enforces bcrypt's 72-byte hard limit in the service layer.
-	MaxPasswordLength int
 	// RateLimiterEntryTTL bounds the per-IP rate-limiter map (§1.3).
 	RateLimiterEntryTTL time.Duration
 	// TOTPMaxConcurrent caps the number of concurrent CPU-bound TOTP
@@ -248,7 +247,6 @@ type SecurityConfig struct {
 type CaptchaConfig struct {
 	Provider string // "turnstile" | "hcaptcha" | "" (= off)
 	Secret   string
-	SiteKey  string
 }
 
 // GoogleOAuthConfig holds the credentials and redirect URL for Google
@@ -260,10 +258,9 @@ type GoogleOAuthConfig struct {
 	RedirectURL  string // GOOGLE_REDIRECT_URL
 }
 
-// WebAuthnConfig holds the WebAuthn relying-party identity (W7). When RPID
-// is empty, passkey endpoints are disabled entirely (the handler is not
-// wired). RPOrigins is the exact-origin allowlist (scheme + host [+ port]);
-// browsers enforce HTTPS on non-localhost origins.
+// WebAuthnConfig holds the WebAuthn relying-party identity.
+// DEFERRED (v2.0): Disabled by default (WEBAUTHN_RP_ID=""); passkey routes
+// are not mounted unless explicitly configured.
 type WebAuthnConfig struct {
 	RPDisplayName string   // WEBAUTHN_RP_DISPLAY_NAME
 	RPID          string   // WEBAUTHN_RP_ID
@@ -272,18 +269,13 @@ type WebAuthnConfig struct {
 	AttestationPreference string // WEBAUTHN_ATTESTATION
 }
 
-// AuditConfig drives async audit logging (§7).
+// AuditConfig drives direct tenant-scoped audit logging to audit_logs.
 type AuditConfig struct {
-	KeyID, SigningKeys, CheckpointKey string
-	CheckpointKeyID, CheckpointKeys   string
-	MaxPending                        int
-	// BufferSize enables asynchronous delivery; RAM holds a coalesced wakeup.
-	// 0 requests synchronous delivery after durable admission.
+	// BufferSize enables asynchronous buffered batch inserts; 0 writes synchronously.
 	BufferSize int
 	// FlushBatch is how many rows the worker inserts per DB round-trip.
 	FlushBatch int
-	// RetentionDays is a legacy warning input only. A duration cannot authorize
-	// purge; archive/checkpoint/legal-hold policy is required (docs/audit.md).
+	// RetentionDays emits a release-mode warning when unset (automatic purge is disabled).
 	RetentionDays int
 }
 
@@ -321,24 +313,26 @@ func Load() (*Config, error) {
 			MigrateAuto:  l.envBool("MIGRATE_AUTO", false),
 		},
 		JWT: JWTConfig{
-			Algorithm:           l.env("JWT_ALGORITHM", "HS256"),
-			KeyID:               l.env("JWT_KEY_ID", ""),
-			PreviousKeyID:       l.env("JWT_PREVIOUS_KEY_ID", ""),
-			PreviousLastIssued:  l.env("JWT_PREVIOUS_LAST_ISSUED_AT", ""),
-			StateSecret:         l.env("IDENTITY_STATE_SECRET", ""),
-			StateKeyID:          l.env("IDENTITY_STATE_KEY_ID", ""),
-			StatePreviousSecret: l.env("IDENTITY_STATE_PREVIOUS_SECRET", ""),
-			StatePreviousKeyID:  l.env("IDENTITY_STATE_PREVIOUS_KEY_ID", ""),
-			StatePreviousUntil:  l.env("IDENTITY_STATE_PREVIOUS_UNTIL", ""),
-			Secret:              l.env("JWT_SECRET", ""),
-			PreviousSecret:      l.env("JWT_SECRET_PREVIOUS", ""),
-			Issuer:              l.env("JWT_ISSUER", "finnapigo"),
-			AccessTTL:           l.envDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
-			RefreshTTL:          l.envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
-			ResetTTL:            l.envDuration("RESET_TOKEN_TTL", 15*time.Minute),
-			VerifyTTL:           l.envDuration("EMAIL_VERIFY_TOKEN_TTL", 24*time.Hour),
-			MFAPendingTTL:       l.envDuration("MFA_PENDING_TOKEN_TTL", 5*time.Minute),
-			SudoTTL:             l.envDuration("SUDO_TOKEN_TTL", 15*time.Minute),
+			Algorithm:             l.env("JWT_ALGORITHM", "HS256"),
+			KeyID:                 l.env("JWT_KEY_ID", ""),
+			PreviousKeyID:         l.env("JWT_PREVIOUS_KEY_ID", ""),
+			PreviousLastIssued:    l.env("JWT_PREVIOUS_LAST_ISSUED_AT", ""),
+			StateSecret:           l.env("IDENTITY_STATE_SECRET", ""),
+			StateKeyID:            l.env("IDENTITY_STATE_KEY_ID", ""),
+			StatePreviousSecret:   l.env("IDENTITY_STATE_PREVIOUS_SECRET", ""),
+			StatePreviousKeyID:    l.env("IDENTITY_STATE_PREVIOUS_KEY_ID", ""),
+			StatePreviousUntil:    l.env("IDENTITY_STATE_PREVIOUS_UNTIL", ""),
+			IdentityTrustProxyTLS: l.envBool("IDENTITY_TRUST_PROXY_TLS", false),
+			IdentityIntrospectRPS: l.envInt("IDENTITY_INTROSPECT_RPS", 120),
+			Secret:                l.env("JWT_SECRET", ""),
+			PreviousSecret:        l.env("JWT_SECRET_PREVIOUS", ""),
+			Issuer:                l.env("JWT_ISSUER", "finnapigo"),
+			AccessTTL:             l.envDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
+			RefreshTTL:            l.envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
+			ResetTTL:              l.envDuration("RESET_TOKEN_TTL", 15*time.Minute),
+			VerifyTTL:             l.envDuration("EMAIL_VERIFY_TOKEN_TTL", 24*time.Hour),
+			MFAPendingTTL:         l.envDuration("MFA_PENDING_TOKEN_TTL", 5*time.Minute),
+			SudoTTL:               l.envDuration("SUDO_TOKEN_TTL", 15*time.Minute),
 		},
 		Auth: AuthConfig{
 			MaxLoginAttempts:     l.envInt("MAX_LOGIN_ATTEMPTS", 5),
@@ -380,7 +374,6 @@ func Load() (*Config, error) {
 		},
 		Security: SecurityConfig{
 			MaxRequestBodyBytes:     l.envInt64("MAX_REQUEST_BODY_BYTES", 1<<20), // 1 MiB
-			MaxPasswordLength:       l.envInt("MAX_PASSWORD_LENGTH", 72),
 			RateLimiterEntryTTL:     l.envDuration("RATE_LIMITER_ENTRY_TTL", 5*time.Minute),
 			TOTPMaxConcurrent:       l.envInt("TOTP_MAX_CONCURRENT", 64),
 			KeyProvider:             l.env("KEY_PROVIDER", "env"),
@@ -392,7 +385,6 @@ func Load() (*Config, error) {
 		Captcha: CaptchaConfig{
 			Provider: l.env("CAPTCHA_PROVIDER", ""),
 			Secret:   l.env("CAPTCHA_SECRET", ""),
-			SiteKey:  l.env("CAPTCHA_SITE_KEY", ""),
 		},
 		GoogleOAuth: GoogleOAuthConfig{
 			ClientID:     l.env("GOOGLE_CLIENT_ID", ""),
@@ -406,15 +398,9 @@ func Load() (*Config, error) {
 			AttestationPreference: l.env("WEBAUTHN_ATTESTATION", "none"),
 		},
 		Audit: AuditConfig{
-			CheckpointKeyID: l.env("AUDIT_CHECKPOINT_KEY_ID", "checkpoint-v1"),
-			CheckpointKeys:  l.env("AUDIT_CHECKPOINT_KEYS", ""),
-			KeyID:           l.env("AUDIT_KEY_ID", ""),
-			SigningKeys:     l.env("AUDIT_SIGNING_KEYS", ""),
-			CheckpointKey:   l.env("AUDIT_CHECKPOINT_KEY", ""),
-			MaxPending:      l.envInt("AUDIT_MAX_PENDING", 10000),
-			BufferSize:      l.envInt("AUDIT_BUFFER_SIZE", 1024),
-			FlushBatch:      l.envInt("AUDIT_FLUSH_BATCH", 64),
-			RetentionDays:   l.envInt("AUDIT_RETENTION_DAYS", 0),
+			BufferSize:    l.envInt("AUDIT_BUFFER_SIZE", 1024),
+			FlushBatch:    l.envInt("AUDIT_FLUSH_BATCH", 64),
+			RetentionDays: l.envInt("AUDIT_RETENTION_DAYS", 0),
 		},
 	}
 
@@ -447,6 +433,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.WebAuthn.RPID != "" && len(cfg.WebAuthn.RPOrigins) == 0 {
 		return nil, errors.New("config: WEBAUTHN_RP_ID set but WEBAUTHN_RP_ORIGINS is empty — passkey ceremonies would always fail")
+	}
+	if cfg.JWT.IdentityIntrospectRPS <= 0 {
+		return nil, fmt.Errorf("config: IDENTITY_INTROSPECT_RPS=%d must be greater than 0", cfg.JWT.IdentityIntrospectRPS)
 	}
 	if err := errors.Join(l.errs...); err != nil {
 		return nil, err

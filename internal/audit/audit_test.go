@@ -2,121 +2,121 @@ package audit
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"github.com/finnapigo/finnapigo/internal/models"
-	"github.com/finnapigo/finnapigo/internal/tenant"
+	"errors"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/finnapigo/finnapigo/internal/models"
+	"github.com/finnapigo/finnapigo/internal/tenant"
 )
 
-func testKey(label string) string {
-	b := sha256.Sum256([]byte(label))
-	return base64.StdEncoding.EncodeToString(b[:])
-}
-func TestCanonicalGoldenAndKeyLifecycle(t *testing.T) {
-	k, err := NewKeys("k1", map[string]string{"k1": testKey("one"), "k0": testKey("old")}, testKey("checkpoint"))
-	if err != nil {
-		t.Fatal(err)
+func TestCapture_TenantScopingAndPIIStripping(t *testing.T) {
+	uid := uint(42)
+	rid := uuid.NewString()
+	ctx := WithCorrelation(WithActor(tenant.WithTenant(context.Background(), "acme"), uid), rid)
+
+	in := &models.AuditLog{
+		ID:         99,
+		UserID:     &uid,
+		Email:      "secret@example.com",
+		IPAddress:  "203.0.113.10",
+		Detail:     "raw-password-or-token",
+		PrevHash:   "prev",
+		RecordHash: "rec",
+		KeyID:      "k1",
+		Event:      models.AuditEventLogin,
+		Action:     "password",
+		Success:    true,
 	}
 	seq := uint64(7)
-	uid := uint(42)
-	e := &models.AuditLog{Version: 1, EventID: "00000000-0000-4000-8000-000000000001", TenantID: "a", Sequence: &seq, PrevHash: "prior", KeyID: "k1", CreatedAt: time.UnixMilli(1000), ActorKind: "authenticated", ActorID: 42, UserID: &uid, RequestID: "00000000-0000-4000-8000-000000000002", Event: "login", Success: true}
-	want := `["finn.audit.event.v1",1,"00000000-0000-4000-8000-000000000001","a",7,"prior","k1",1000,"authenticated",42,42,"00000000-0000-4000-8000-000000000002","login","",true]`
-	if string(Canonical(e)) != want {
-		t.Fatalf("canonical schema drift: %s", Canonical(e))
-	}
-	k.Sign(e)
-	if err := k.Verify(e); err != nil {
-		t.Fatal(err)
-	}
-	expected := "04d9b9ef230f9243036c20fd16f832e3269af61576200d7542920aa721ca751e"
-	if e.RecordHash != expected {
-		t.Fatalf("MAC drift: %s", e.RecordHash)
-	}
-	// Every integrity-relevant projection is covered. Ancillary PII is excluded.
-	for _, mutate := range []func(*models.AuditLog){func(e *models.AuditLog) { e.Event = "other" }, func(e *models.AuditLog) { e.TenantID = "b" }, func(e *models.AuditLog) { e.ActorID++ }, func(e *models.AuditLog) { e.RequestID = "other" }, func(e *models.AuditLog) { e.CreatedAt = e.CreatedAt.Add(time.Millisecond) }, func(e *models.AuditLog) { e.Success = false }, func(e *models.AuditLog) { e.Action = "erase" }, func(e *models.AuditLog) { e.ActorKind = "system" }, func(e *models.AuditLog) { e.EventID = "other" }, func(e *models.AuditLog) { e.Version = 0 }, func(e *models.AuditLog) { e.KeyID = "unknown" }, func(e *models.AuditLog) { e.Sequence = nil }} {
-		copy := *e
-		mutate(&copy)
-		if k.Verify(&copy) == nil {
-			t.Fatal("tamper accepted")
-		}
-	}
-	rotated, err := NewKeys("k2", map[string]string{"k1": testKey("one"), "k2": testKey("two")}, testKey("checkpoint"))
+	in.Sequence = &seq
+
+	got, err := Capture(ctx, in)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Capture unexpected error: %v", err)
 	}
-	if rotated.Verify(e) != nil {
-		t.Fatal("rotation lost old verification")
+	if got.ID != 0 {
+		t.Errorf("ID = %d, want 0", got.ID)
 	}
-	rotated.Sign(e)
-	if e.KeyID != "k2" || rotated.Verify(e) != nil {
-		t.Fatal("current key not used")
+	if got.TenantID != "acme" {
+		t.Errorf("TenantID = %q, want %q", got.TenantID, "acme")
 	}
-	retired, _ := NewKeys("k1", map[string]string{"k1": testKey("one")}, testKey("checkpoint"))
-	if retired.Verify(e) == nil {
-		t.Fatal("unknown retired key accepted")
+	if got.Version != 1 {
+		t.Errorf("Version = %d, want 1", got.Version)
 	}
-	c := k.Checkpoint("a", 7, "hash")
-	if k.VerifyCheckpoint(c) != nil {
-		t.Fatal("checkpoint")
+	if got.Sequence != nil {
+		t.Errorf("Sequence = %v, want nil", *got.Sequence)
 	}
-	c.Sequence++
-	if k.VerifyCheckpoint(c) == nil {
-		t.Fatal("forged checkpoint")
+	if _, err := uuid.Parse(got.EventID); err != nil {
+		t.Errorf("EventID %q is not a valid UUID: %v", got.EventID, err)
 	}
-	if k.VerifyCheckpoint(rotated.Checkpoint("a", 7, "hash")) != nil {
-		t.Fatal("stable checkpoint domain")
+	if got.ActorKind != "authenticated" || got.ActorID != uid {
+		t.Errorf("actor = (%q, %d), want (authenticated, %d)", got.ActorKind, got.ActorID, uid)
 	}
-	oldCheckpoint := k.Checkpoint("a", 7, "hash")
-	cpRotated, err := NewKeyRing("k1", map[string]string{"k1": testKey("one")}, "cp2", map[string]string{"checkpoint-v1": testKey("checkpoint"), "cp2": testKey("checkpoint-two")})
-	if err != nil || cpRotated.VerifyCheckpoint(oldCheckpoint) != nil || cpRotated.Checkpoint("a", 7, "hash").KeyID != "cp2" {
-		t.Fatal("checkpoint rotation lost trusted reference", err)
+	if got.RequestID != rid {
+		t.Errorf("RequestID = %q, want %q", got.RequestID, rid)
 	}
-	cpRetired, err := NewKeyRing("k1", map[string]string{"k1": testKey("one")}, "cp2", map[string]string{"cp2": testKey("checkpoint-two")})
-	if err != nil || cpRetired.VerifyCheckpoint(oldCheckpoint) == nil {
-		t.Fatal("retired checkpoint key accepted", err)
+	if got.Email != "" || got.IPAddress != "" || got.Detail != "" || got.PrevHash != "" || got.RecordHash != "" || got.KeyID != "" {
+		t.Errorf("sensitive/legacy fields were not stripped: %+v", got)
+	}
+	if got.UserID == nil || *got.UserID != uid || got.UserID == in.UserID {
+		t.Errorf("UserID should be deep-copied with value %d", uid)
+	}
+	if got.CreatedAt.IsZero() {
+		t.Error("CreatedAt must be populated")
 	}
 }
 
-func TestKeysRejectInvalidAndCaptureTrust(t *testing.T) {
-	for _, value := range []string{"", "not-base64", base64.StdEncoding.EncodeToString([]byte("short")), base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32))), base64.StdEncoding.EncodeToString([]byte(strings.Repeat("ab", 16))), base64.StdEncoding.EncodeToString([]byte("audit-hash-chain-default-secret-32b"))} {
-		if _, err := NewKeys("k", map[string]string{"k": value}, testKey("cp")); err == nil {
-			t.Fatal("invalid key accepted")
-		}
-	}
-	if _, err := NewKeys("missing", map[string]string{"k": testKey("k")}, testKey("cp")); err == nil {
-		t.Fatal("missing current")
-	}
-	if _, err := NewKeys("k", map[string]string{"k": testKey("same")}, testKey("same")); err == nil {
-		t.Fatal("shared domains")
-	}
-	if _, err := NewKeys("k", map[string]string{"k": testKey("k")}, "bad"); err == nil {
-		t.Fatal("invalid checkpoint key")
-	}
-	ctx := WithCorrelation(tenant.WithTenant(context.Background(), "a"), "00000000-0000-4000-8000-000000000002")
-	uid := uint(42)
-	input := &models.AuditLog{UserID: &uid, Event: "login", Email: "canary@example.invalid", IPAddress: "127.0.0.1", Detail: "secret canary", Success: true}
-	e, err := Capture(ctx, input)
+func TestCapture_ActorKindsAndCorrelationFallback(t *testing.T) {
+	e, err := Capture(context.Background(), &models.AuditLog{Event: "login_failed", Success: false})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("unauthenticated capture failed: %v", err)
 	}
-	uid = 99
-	if e.ActorKind != "unauthenticated" || *e.UserID != 42 || e.Detail != "" || e.Email != "" || e.IPAddress != "" || e.CreatedAt.IsZero() || e.EventID == "" {
-		t.Fatal("untrusted actor/PII/mutable context")
+	if e.TenantID != tenant.DefaultTenantID {
+		t.Errorf("TenantID = %q, want %q", e.TenantID, tenant.DefaultTenantID)
 	}
-	e, err = Capture(WithActor(ctx, 42), input)
-	if err != nil || e.ActorKind != "authenticated" || e.ActorID != 42 {
-		t.Fatal("trusted actor lost")
+	if e.ActorKind != "unauthenticated" || e.ActorID != 0 {
+		t.Errorf("actor = (%q, %d), want (unauthenticated, 0)", e.ActorKind, e.ActorID)
 	}
-	e, err = Capture(WithSystem(context.Background()), input)
-	if err != nil || e.ActorKind != "system" || e.TenantID != "default" {
-		t.Fatal("system/default lost")
+	if _, err := uuid.Parse(e.RequestID); err != nil {
+		t.Errorf("fallback RequestID %q is not a valid UUID", e.RequestID)
 	}
-	for _, in := range []*models.AuditLog{nil, {}, {TenantID: "b", Event: "login"}, {Event: "login", EventID: "bad"}, {Event: strings.Repeat("a", 41)}} {
-		if _, err := Capture(ctx, in); err == nil {
-			t.Fatal("invalid capture")
-		}
+
+	sysCtx := WithCorrelation(WithSystem(tenant.WithTenant(context.Background(), "sys-tenant")), "not-a-uuid")
+	sysEntry, err := Capture(sysCtx, &models.AuditLog{Event: "cleanup", Success: true})
+	if err != nil {
+		t.Fatalf("system capture failed: %v", err)
+	}
+	if sysEntry.ActorKind != "system" || sysEntry.ActorID != 0 {
+		t.Errorf("actor = (%q, %d), want (system, 0)", sysEntry.ActorKind, sysEntry.ActorID)
+	}
+	if _, err := uuid.Parse(sysEntry.RequestID); err != nil {
+		t.Errorf("invalid correlation ID should be replaced with UUID, got %q", sysEntry.RequestID)
+	}
+}
+
+func TestCapture_ValidationErrors(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "tenant-a")
+	cases := []struct {
+		name string
+		ctx  context.Context
+		in   *models.AuditLog
+	}{
+		{"nil entry", ctx, nil},
+		{"empty event", ctx, &models.AuditLog{}},
+		{"event too long", ctx, &models.AuditLog{Event: strings.Repeat("a", 41)}},
+		{"action too long", ctx, &models.AuditLog{Event: "ok", Action: strings.Repeat("b", 41)}},
+		{"tenant mismatch", ctx, &models.AuditLog{TenantID: "tenant-b", Event: "ok"}},
+		{"tenant id too long", tenant.WithTenant(context.Background(), strings.Repeat("t", 37)), &models.AuditLog{Event: "ok"}},
+		{"invalid event id", ctx, &models.AuditLog{Event: "ok", EventID: "not-a-uuid"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Capture(tc.ctx, tc.in); !errors.Is(err, ErrInvalidEntry) {
+				t.Fatalf("expected ErrInvalidEntry, got %v", err)
+			}
+		})
 	}
 }

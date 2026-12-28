@@ -33,11 +33,22 @@ func TestCORS_AllowedOrigin_PreflightAndActual(t *testing.T) {
 	if w.Header().Get("Access-Control-Allow-Origin") != "http://localhost:5500" {
 		t.Fatal("preflight: missing ACAO for allowed origin")
 	}
-	if w.Header().Get("Access-Control-Allow-Headers") == "" || w.Header().Get("Access-Control-Allow-Methods") == "" {
-		t.Fatal("preflight: missing allow headers/methods")
+	wantAllowHeaders := "Authorization, Content-Type, X-Request-ID, X-Correlation-ID, X-Sudo-Token, X-Tenant-ID, X-Tenant-Slug, traceparent"
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != wantAllowHeaders {
+		t.Fatalf("preflight: Allow-Headers = %q, want %q", got, wantAllowHeaders)
+	}
+	wantExposeHeaders := "X-Request-ID, X-Correlation-ID, X-Tenant-ID"
+	if got := w.Header().Get("Access-Control-Expose-Headers"); got != wantExposeHeaders {
+		t.Fatalf("preflight: Expose-Headers = %q, want %q", got, wantExposeHeaders)
+	}
+	if w.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatal("preflight: must not set Allow-Credentials")
+	}
+	if w.Header().Get("Access-Control-Allow-Methods") == "" {
+		t.Fatal("preflight: missing allow methods")
 	}
 
-	// Actual request: ACAO present, handler runs.
+	// Actual request: ACAO + Expose-Headers present, handler runs.
 	req = httptest.NewRequest(http.MethodPost, "/ping", nil)
 	req.Header.Set("Origin", "http://localhost:5500")
 	w = httptest.NewRecorder()
@@ -47,6 +58,24 @@ func TestCORS_AllowedOrigin_PreflightAndActual(t *testing.T) {
 	}
 	if w.Header().Get("Access-Control-Allow-Origin") != "http://localhost:5500" {
 		t.Fatal("actual: missing ACAO")
+	}
+	if got := w.Header().Get("Access-Control-Expose-Headers"); got != wantExposeHeaders {
+		t.Fatalf("actual: Expose-Headers = %q, want %q", got, wantExposeHeaders)
+	}
+	if w.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatal("actual: must not set Allow-Credentials")
+	}
+}
+
+func TestCORS_NeverAllowsWildcardOrigin(t *testing.T) {
+	r := corsRouter(t, []string{"*"})
+	req := httptest.NewRequest(http.MethodOptions, "/ping", nil)
+	req.Header.Set("Origin", "http://evil.example")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("wildcard must never be emitted: got %q", w.Header().Get("Access-Control-Allow-Origin"))
 	}
 }
 

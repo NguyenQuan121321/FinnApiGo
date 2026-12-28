@@ -21,19 +21,6 @@ func WithTenant(ctx context.Context, tenantID string) context.Context {
 	return tenant.WithTenant(ctx, tenantID)
 }
 
-// TenantFromGin extracts the resolved tenant ID from gin.Context.
-func TenantFromGin(c *gin.Context) string {
-	if c == nil {
-		return DefaultTenantID
-	}
-	if v, exists := c.Get("tenant_id"); exists {
-		if s, ok := v.(string); ok && s != "" {
-			return s
-		}
-	}
-	return TenantFromContext(c.Request.Context())
-}
-
 // TenantMiddleware resolves the tenant partition (P2.1) from:
 // 1. X-Tenant-ID header
 // 2. X-Tenant-Slug header

@@ -62,7 +62,20 @@ type HealthEnvelope struct {
 
 // UserProfile is the sanitized user payload.
 type UserProfile struct {
-	ID              uint      `json:"id" example:"42"`
+	ID              uint       `json:"id" example:"42"`
+	Username        string     `json:"username" example:"johndoe"`
+	Email           string     `json:"email" example:"john@example.com"`
+	FullName        string     `json:"fullName" example:"John Doe"`
+	Role            string     `json:"role" example:"user"`
+	IsActive        bool       `json:"isActive" example:"true"`
+	IsEmailVerified bool       `json:"isEmailVerified" example:"false"`
+	IsLocked        bool       `json:"isLocked" example:"false"`
+	LockedUntil     *time.Time `json:"lockedUntil"`
+	CreatedAt       time.Time  `json:"createdAt" example:"2026-01-15T10:30:00Z"`
+}
+
+// RegisterProfile is the neutral anti-enumeration registration payload without ID.
+type RegisterProfile struct {
 	Username        string    `json:"username" example:"johndoe"`
 	Email           string    `json:"email" example:"john@example.com"`
 	FullName        string    `json:"fullName" example:"John Doe"`
@@ -89,7 +102,7 @@ type TokenPair struct {
 
 // RegisterData is the payload of POST /api/v1/auth/register.
 type RegisterData struct {
-	Profile UserProfile `json:"profile"`
+	Profile RegisterProfile `json:"profile"`
 }
 
 // RegisterEnvelope wraps a registration success response.
@@ -151,7 +164,7 @@ type SessionInfo struct {
 	IPAddress        string    `json:"ipAddress" example:"192.168.1.100"`
 	UserAgent        string    `json:"userAgent" example:"Mozilla/5.0 (Windows NT 10.0; Win64; x64)"`
 	DeviceName       string    `json:"deviceName" example:"Chrome on Windows"`
-	LocationEstimate string    `json:"locationEstimate" example:"Ho Chi Minh City, VN"`
+	LocationEstimate string    `json:"locationEstimate,omitempty"`
 	CreatedAt        time.Time `json:"createdAt" example:"2026-01-15T10:30:00Z"`
 	LastActiveAt     time.Time `json:"lastActiveAt" example:"2026-01-15T11:00:00Z"`
 	ExpiresAt        time.Time `json:"expiresAt" example:"2026-01-22T10:30:00Z"`
@@ -283,7 +296,7 @@ type MFAMethodsEnvelope struct {
 }
 
 // --------------------------------------------------------------------------
-// Phase 2 Enterprise: Admin, Trusted Devices, Webhooks
+// Phase 2 Enterprise: Admin
 // --------------------------------------------------------------------------
 
 // AdminUsersData is the payload of GET /api/v1/admin/users.
@@ -301,50 +314,16 @@ type AdminUsersEnvelope struct {
 	Data    AdminUsersData `json:"data"`
 }
 
-// AdminSessionsData is the payload of GET /api/v1/admin/sessions.
-type AdminSessionsData struct {
-	Sessions []SessionInfo `json:"sessions"`
+// AdminSessionInfo extends SessionInfo with owning user identity for admin session listings.
+type AdminSessionInfo struct {
+	SessionInfo
+	UserID   uint   `json:"userId" example:"42"`
+	Username string `json:"username" example:"johndoe"`
 }
 
 // AdminSessionsEnvelope wraps GET /api/v1/admin/sessions response.
 type AdminSessionsEnvelope struct {
-	Code    int               `json:"code" example:"200"`
-	Message string            `json:"message" example:"tenant sessions retrieved"`
-	Data    AdminSessionsData `json:"data"`
-}
-
-// TrustedDeviceInfoData is a single trusted device projection.
-type TrustedDeviceInfoData struct {
-	ID         uint      `json:"id" example:"1"`
-	DeviceName string    `json:"deviceName" example:"Chrome MacBook Pro"`
-	IPAddress  string    `json:"ipAddress" example:"192.168.1.50"`
-	ExpiresAt  time.Time `json:"expiresAt" example:"2026-10-03T18:00:00Z"`
-	LastUsedAt time.Time `json:"lastUsedAt" example:"2026-09-03T18:00:00Z"`
-}
-
-// TrustedDevicesListData is the payload of GET /api/v1/auth/trusted-devices.
-type TrustedDevicesListData struct {
-	Devices []TrustedDeviceInfoData `json:"devices"`
-}
-
-// TrustedDevicesListEnvelope wraps GET /api/v1/auth/trusted-devices response.
-type TrustedDevicesListEnvelope struct {
-	Code    int                    `json:"code" example:"200"`
-	Message string                 `json:"message" example:"trusted devices retrieved"`
-	Data    TrustedDevicesListData `json:"data"`
-}
-
-// WebhookEndpointData is the payload of POST /api/v1/admin/webhooks.
-type WebhookEndpointData struct {
-	ID     string `json:"id" example:"wh_12345678"`
-	URL    string `json:"url" example:"https://example.com/webhook"`
-	Events string `json:"events" example:"user.created,user.locked"`
-	Secret string `json:"secret" example:"sec_abcdef123456"`
-}
-
-// WebhookEndpointEnvelope wraps POST /api/v1/admin/webhooks response.
-type WebhookEndpointEnvelope struct {
-	Code    int                 `json:"code" example:"201"`
-	Message string              `json:"message" example:"webhook endpoint created"`
-	Data    WebhookEndpointData `json:"data"`
+	Code    int                `json:"code" example:"200"`
+	Message string             `json:"message" example:"tenant sessions retrieved"`
+	Data    []AdminSessionInfo `json:"data"`
 }

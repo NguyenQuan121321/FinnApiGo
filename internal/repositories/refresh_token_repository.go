@@ -116,17 +116,17 @@ func (r *RefreshTokenRepository) RevokeAllForUserTx(tx *gorm.DB, userID uint) er
 		Update("revoked", true).Error
 }
 
-// PurgeExpired removes revoked/expired rows — call from a periodic cleanup.
-// The old single OR-predicate delete could not use either index and ran as
-// one unbounded transaction; the job now issues two indexed, LIMIT-batched
-// delete streams (expired first, then revoked) so a large backlog never
-// holds long locks (P1).
+// PurgeExpired removes expired rows — call from a periodic cleanup.
+// Revoked rows are retained until their natural expiry (expires_at < before)
+// so refresh-token reuse detection continues to trigger session-family
+// revocation. Uses two indexed, LIMIT-batched delete streams so a large
+// backlog never holds long locks (P1).
 func (r *RefreshTokenRepository) PurgeExpired(ctx context.Context, before time.Time) (int64, error) {
 	db := database.FromContext(ctx, r.db) // Internal maintenance only; no HTTP route.
 	expired, err := batchedDelete(db, &models.RefreshToken{}, "expires_at < ?", before)
 	if err != nil {
 		return expired, err
 	}
-	revoked, err := batchedDelete(db, &models.RefreshToken{}, "revoked = ?", true)
+	revoked, err := batchedDelete(db, &models.RefreshToken{}, "revoked = ? AND expires_at < ?", true, before)
 	return expired + revoked, err
 }

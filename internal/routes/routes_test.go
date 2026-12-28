@@ -294,8 +294,6 @@ func TestPhase2RoutesAndReadyzCoverage(t *testing.T) {
 		MFA:            handlers.NewMFAHandler(nil, nil, time.Minute),
 		Sessions:       handlers.NewSessionHandler(nil),
 		Admin:          handlers.NewAdminHandler(nil),
-		TrustedDevice:  handlers.NewTrustedDeviceHandler(nil),
-		Webhook:        handlers.NewWebhookHandler(nil),
 		RateLimit:      middleware.NewRateLimiter(100, 100, time.Minute),
 		JWT:            jwtMgr,
 		SwaggerEnabled: true,
@@ -316,14 +314,8 @@ func TestPhase2RoutesAndReadyzCoverage(t *testing.T) {
 		t.Errorf("expected swagger route to be mounted")
 	}
 
-	// Check trusted-devices route
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/trusted-devices", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	w = httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-
 	// Check admin users route
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/users", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/users", nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, req)

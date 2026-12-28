@@ -131,6 +131,47 @@ func TestMigrationUpDown_T1(t *testing.T) {
 	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		t.Fatalf("migrate re-up: %v", err)
 	}
+
+	// Verify 0007 seeded JakeAI permissions, default role mappings, and composite index.
+	db := openIntegrationDB(t, dsn)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sqlDB.Close() }()
+
+	var jakePermCount int64
+	if err := db.Table("permissions").Where("name IN ?", []string{
+		"chat:read", "chat:write", "rag:read", "rag:write",
+		"byok:read", "byok:write", "finops:read", "finops:write",
+		"agent:read", "agent:write", "agent:execute", "agent:approve", "ops:read",
+	}).Count(&jakePermCount).Error; err != nil || jakePermCount != 13 {
+		t.Fatalf("seeded JakeAI permissions count=%d err=%v, want 13", jakePermCount, err)
+	}
+
+	var userRolePermCount int64
+	if err := db.Table("role_permissions").
+		Joins("JOIN roles ON roles.id = role_permissions.role_id").
+		Where("roles.tenant_id = ? AND roles.name = ?", "default", "user").
+		Count(&userRolePermCount).Error; err != nil || userRolePermCount != 9 {
+		t.Fatalf("default user role_permissions count=%d err=%v, want 9", userRolePermCount, err)
+	}
+
+	var adminRolePermCount int64
+	if err := db.Table("role_permissions").
+		Joins("JOIN roles ON roles.id = role_permissions.role_id").
+		Where("roles.tenant_id = ? AND roles.name = ?", "default", "admin").
+		Count(&adminRolePermCount).Error; err != nil || adminRolePermCount != 21 {
+		t.Fatalf("default admin role_permissions count=%d err=%v, want 21", adminRolePermCount, err)
+	}
+
+	var idxCount int64
+	if err := db.Raw(
+		"SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?",
+		"refresh_tokens", "idx_refresh_tokens_revoked_expires",
+	).Scan(&idxCount).Error; err != nil || idxCount == 0 {
+		t.Fatalf("missing idx_refresh_tokens_revoked_expires: count=%d err=%v", idxCount, err)
+	}
 }
 
 // TestRefreshRotationQueryPlan_D1 — phase-gate evidence: every query on the
@@ -244,6 +285,7 @@ func TestRefreshRotationQueryPlan_D1(t *testing.T) {
 	plan("SELECT * FROM refresh_tokens WHERE user_id = ? AND revoked = ? AND expires_at > ?", target.ID, false, time.Now())
 	// 4. retention purge predicates (PurgeExpired / PurgeOlderThan),
 	plan("SELECT id FROM refresh_tokens WHERE expires_at < ? LIMIT 500", time.Now().Add(-time.Hour))
+	plan("SELECT id FROM refresh_tokens WHERE revoked = ? AND expires_at < ? LIMIT 500", true, time.Now().Add(-time.Hour))
 	plan("SELECT id FROM audit_logs WHERE created_at < ? LIMIT 500", time.Now().Add(-time.Hour))
 	// 5. audit lookups by user (G-governance queries),
 	plan("SELECT * FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 50", target.ID)

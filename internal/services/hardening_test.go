@@ -37,7 +37,7 @@ func buildAuthService(t *testing.T, cfg config.AuthConfig, rlCfg config.RateLimi
 	if cfg.BcryptCost <= 0 {
 		cfg.BcryptCost = hash.MinCost
 	}
-	svc := NewAuthService(users, tokens, usedTokens, audit, store, jwtMgr, cfg, rlCfg, jwtCfg, notify, captcha, nil, nil, nil)
+	svc := NewAuthService(users, tokens, usedTokens, audit, store, jwtMgr, cfg, rlCfg, jwtCfg, notify, captcha, nil, nil)
 	return svc, users, tokens, audit, notify, store
 }
 

@@ -31,7 +31,7 @@ func TestF01LocalMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.Session{}, &models.RefreshToken{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.PasskeyCredential{}, &models.TrustedDevice{}, &models.OAuthIdentity{}, &models.TOTPDevice{}, &models.RecoveryCode{}, &models.Role{}, &models.Permission{}, &models.UserRole{}, &models.RolePermission{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.Session{}, &models.RefreshToken{}, &models.AuditLog{}, &models.PasskeyCredential{}, &models.OAuthIdentity{}, &models.TOTPDevice{}, &models.RecoveryCode{}, &models.Role{}, &models.Permission{}, &models.UserRole{}, &models.RolePermission{}); err != nil {
 		t.Fatal(err)
 	}
 	runF01Matrix(t, db)
@@ -47,14 +47,13 @@ func runF01Matrix(t *testing.T, db *gorm.DB) {
 	tokens := repositories.NewRefreshTokenRepository(db)
 	audits := repositories.NewAuditRepository(db)
 	passkeys := repositories.NewPasskeyRepository(db)
-	devices := repositories.NewTrustedDeviceRepository(db)
 	oauth := repositories.NewOAuthIdentityRepository(db)
 	totp := repositories.NewTOTPRepository(db)
 	rbac := repositories.NewRBACRepository(db)
 	mgr := jwt.NewJWTManager("synthetic-f01-signing-fixture-key", "f01-tests")
 	cache := store.NewInMemoryStore(0)
 	admin := services.NewAdminService(users, sessions, tokens, audits, cache)
-	auth := services.NewAuthService(users, tokens, nil, audits, cache, mgr, config.AuthConfig{}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: time.Minute, RefreshTTL: time.Hour}, nil, nil, nil, nil, nil, services.WithSessionRepo(sessions), services.WithAuthPermissions(rbac), services.WithBcryptCost(4))
+	auth := services.NewAuthService(users, tokens, nil, audits, cache, mgr, config.AuthConfig{}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: time.Minute, RefreshTTL: time.Hour}, nil, nil, nil, nil, services.WithSessionRepo(sessions), services.WithAuthPermissions(rbac), services.WithBcryptCost(4))
 	router := routes.Register(routes.Deps{JWT: mgr, Auth: handlers.NewAuthHandler(auth, nil), MFA: handlers.NewMFAHandler(nil, mgr, time.Minute), Sessions: handlers.NewSessionHandler(auth), Admin: handlers.NewAdminHandler(admin), PwdVersion: auth.CurrentPwdVersion, RateLimit: middleware.NewRateLimiter(10000, 10000, time.Minute), RBACChecker: rbac})
 
 	tenants := []string{"A", "B", "default"}
@@ -81,9 +80,6 @@ func runF01Matrix(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 		if err := passkeys.Create(ctx, &models.PasskeyCredential{UserID: u.ID, CredentialID: []byte("credential-" + tid), PublicKey: []byte("public"), Transports: "[]"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := devices.Create(ctx, &models.TrustedDevice{UserID: u.ID, DeviceHash: "device-" + tid, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 		if err := oauth.Create(ctx, &models.OAuthIdentity{UserID: u.ID, Provider: "google", ProviderUserID: "subject-" + tid}); err != nil {
@@ -236,9 +232,6 @@ func runF01Matrix(t *testing.T, db *gorm.DB) {
 					}
 					if got, err := passkeys.FindByCredentialID(ctx, []byte("credential-"+targetTenant)); err != nil || got != nil {
 						t.Fatal("foreign passkey")
-					}
-					if got, err := devices.FindByDeviceHash(ctx, "device-"+targetTenant); err != nil || got != nil {
-						t.Fatal("foreign device")
 					}
 					if got, err := oauth.FindByProviderAndProviderUserID(ctx, "google", "subject-"+targetTenant); err != nil || got != nil {
 						t.Fatal("foreign oauth")

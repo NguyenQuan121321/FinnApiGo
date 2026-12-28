@@ -264,3 +264,42 @@ func TestLoad_AdditionalValidationAndTypes(t *testing.T) {
 		t.Fatalf("expected success on KEY_PROVIDER=file with KEY_DIR, got %v", err)
 	}
 }
+
+func TestLoad_IdentityIntrospectSettings(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret")
+	t.Setenv("IDENTITY_TRUST_PROXY_TLS", "")
+	t.Setenv("IDENTITY_INTROSPECT_RPS", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("defaults failed: %v", err)
+	}
+	if cfg.JWT.IdentityTrustProxyTLS {
+		t.Fatal("IDENTITY_TRUST_PROXY_TLS must default to false")
+	}
+	if cfg.JWT.IdentityIntrospectRPS != 120 {
+		t.Fatalf("IDENTITY_INTROSPECT_RPS default = %d, want 120", cfg.JWT.IdentityIntrospectRPS)
+	}
+
+	t.Setenv("IDENTITY_TRUST_PROXY_TLS", "true")
+	t.Setenv("IDENTITY_INTROSPECT_RPS", "250")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("overrides failed: %v", err)
+	}
+	if !cfg.JWT.IdentityTrustProxyTLS || cfg.JWT.IdentityIntrospectRPS != 250 {
+		t.Fatalf("unexpected overrides: trust=%v rps=%d", cfg.JWT.IdentityTrustProxyTLS, cfg.JWT.IdentityIntrospectRPS)
+	}
+
+	t.Setenv("IDENTITY_TRUST_PROXY_TLS", "not-a-bool")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "IDENTITY_TRUST_PROXY_TLS") {
+		t.Fatalf("invalid IDENTITY_TRUST_PROXY_TLS must fail: %v", err)
+	}
+	t.Setenv("IDENTITY_TRUST_PROXY_TLS", "false")
+
+	for _, bad := range []string{"abc", "0", "-5"} {
+		t.Setenv("IDENTITY_INTROSPECT_RPS", bad)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "IDENTITY_INTROSPECT_RPS") {
+			t.Fatalf("IDENTITY_INTROSPECT_RPS=%q must fail: %v", bad, err)
+		}
+	}
+}

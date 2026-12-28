@@ -19,6 +19,7 @@ import (
 	"github.com/finnapigo/finnapigo/internal/jwt"
 	"github.com/finnapigo/finnapigo/internal/models"
 	"github.com/finnapigo/finnapigo/internal/store"
+	"github.com/finnapigo/finnapigo/internal/tenant"
 )
 
 // testEncryptor builds the AES-256-GCM encryptor used for sealing recovery
@@ -377,20 +378,6 @@ func TestTOTPService_BruteForce_NoStore_NoOp(t *testing.T) {
 		if errors.Is(err, ErrRateLimited) {
 			t.Fatal("should NOT rate-limit when store is nil")
 		}
-	}
-}
-
-// ---------- IsTOTPError ----------
-
-func TestIsTOTPError(t *testing.T) {
-	if !IsTOTPError(ErrInvalidCode) {
-		t.Fatal("should match ErrInvalidCode")
-	}
-	if !IsTOTPError(ErrRateLimited) {
-		t.Fatal("should match ErrRateLimited")
-	}
-	if IsTOTPError(ErrInvalidInput) {
-		t.Fatal("should not match unrelated errors")
 	}
 }
 
@@ -1098,5 +1085,52 @@ func TestTOTPService_GetMFAMethods_P15(t *testing.T) {
 	}
 	if !res.TOTPEnabled || res.DefaultMethod != "totp" || res.RecoveryCodesRemaining != len(codes) {
 		t.Fatalf("expected TOTP enabled with default totp, got %+v", res)
+	}
+}
+
+func TestTOTPService_Disable_EvictsPwdVersionCache(t *testing.T) {
+	for _, tid := range []string{"default", "tenant-totp"} {
+		t.Run(tid, func(t *testing.T) {
+			ctx := tenant.WithTenant(context.Background(), tid)
+			repo := newMockTOTPRepo()
+			users := newMockUserRepo()
+			kv := store.NewInMemoryStore(0)
+			defer kv.Close()
+
+			hashed, err := hash.HashPassword("Password123", hash.MinCost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := &models.User{
+				ID:       1,
+				TenantID: tid,
+				Email:    "alice@example.com",
+				Password: hashed,
+			}
+			if err := users.Create(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+
+			svc := newTestTOTPService(t, repo, kv, nil)
+			svc.users = users
+			_, codes := enableAndVerify(t, svc, u.ID)
+
+			cacheKey := tenant.PasswordVersionKey(ctx, u.ID)
+			kv.Set(cacheKey, int64(0), time.Minute)
+			if _, ok := kv.Get(cacheKey); !ok {
+				t.Fatal("expected pwdver cache key to be seeded")
+			}
+
+			if err := svc.Disable(ctx, u.ID, "", "Password123", codes[0], "127.0.0.1"); err != nil {
+				t.Fatalf("Disable failed: %v", err)
+			}
+			if _, ok := kv.Get(cacheKey); ok {
+				t.Fatalf("expected pwdver cache key %q to be evicted after Disable", cacheKey)
+			}
+			updated, err := users.FindByID(ctx, u.ID)
+			if err != nil || updated == nil || updated.PwdVersion != 1 {
+				t.Fatalf("expected pwdVersion=1 after Disable, got %+v err=%v", updated, err)
+			}
+		})
 	}
 }

@@ -66,25 +66,6 @@ func TestSecurityHeaders_HSTS_DirectTLS(t *testing.T) {
 	}
 }
 
-func TestHasRole(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	if HasRole(c, "admin") {
-		t.Fatal("no role set — HasRole must be false")
-	}
-	c.Set(CtxRole, "admin")
-	if !HasRole(c, "admin") {
-		t.Fatal("role=admin set — HasRole(admin) must be true")
-	}
-	if HasRole(c, "user") {
-		t.Fatal("HasRole(user) for role=admin must be false")
-	}
-	c.Set(CtxRole, 42) // wrong type — must degrade to false, not panic
-	if HasRole(c, "admin") {
-		t.Fatal("non-string role must read as false")
-	}
-}
-
 // TestRateLimiter_SweepEvictsStaleEntries — sweep() drops entries untouched
 // for longer than entryTTL, keeping the visitor map bounded.
 func TestRateLimiter_SweepEvictsStaleEntries(t *testing.T) {

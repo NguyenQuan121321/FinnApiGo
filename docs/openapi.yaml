@@ -25,8 +25,6 @@ tags:
   - name: mfa
   - name: oauth
   - name: admin
-  - name: trusted-devices
-  - name: webhooks
 
 paths:
   /api/v1/identity/introspect:
@@ -37,10 +35,13 @@ paths:
       description: |
         Raw minimized JSON (no user response envelope). Caller is jakeai-service,
         authenticated by an independent rotating service credential and explicit
-        X-Service-Key-ID. TLS is required; forwarded headers cannot assert TLS.
+        X-Service-Key-ID. Direct TLS is required by default; when
+        IDENTITY_TRUST_PROXY_TLS=true behind a trusted TLS-terminating edge
+        proxy (such as Render), X-Forwarded-Proto: https is also accepted.
         User token must authorize jakeai-service and match tenant_id. No user
-        token issuance or OBO exchange is provided. Global service limit is 120
-        requests per second across replicas; outage fails closed. See identity-v1.md.
+        token issuance or OBO exchange is provided. Global service limit defaults
+        to 120 requests per second (configurable via IDENTITY_INTROSPECT_RPS)
+        across replicas; outage fails closed. See identity-v1.md.
       parameters:
         - in: header
           name: X-Service-Key-ID
@@ -996,39 +997,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
-  /api/v1/auth/trusted-devices:
-    get:
-      tags: [trusted-devices]
-      summary: List user trusted devices (P2.4)
-      security:
-        - bearerAuth: []
-      operationId: listTrustedDevices
-      responses:
-        '200':
-          description: List of active trusted devices
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-  /api/v1/auth/trusted-devices/{id}:
-    delete:
-      tags: [trusted-devices]
-      summary: Revoke a trusted device (P2.4)
-      security:
-        - bearerAuth: []
-      operationId: revokeTrustedDevice
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: integer }
-      responses:
-        '200':
-          description: Device revoked
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '429':
-          $ref: '#/components/responses/RateLimited'
   /api/v1/admin/users:
     get:
       tags: [admin]
@@ -1049,6 +1017,22 @@ paths:
       responses:
         '200':
           description: Paginated users list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items: { $ref: '#/components/schemas/UserProfile' }
+                          total: { type: integer }
+                          page: { type: integer }
+                          limit: { type: integer }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1127,6 +1111,16 @@ paths:
       responses:
         '200':
           description: Active sessions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/AdminSessionInfo' }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1144,33 +1138,9 @@ paths:
           schema: { type: string, enum: [csv, ndjson], default: csv }
       responses:
         '200':
-          description: Streamed audit log data
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-  /api/v1/admin/webhooks:
-    post:
-      tags: [webhooks]
-      summary: Register webhook endpoint (P2.5)
-      security:
-        - bearerAuth: []
-      operationId: createWebhookEndpoint
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [url, events]
-              properties:
-                url: { type: string, format: uri }
-                events: { type: string }
-      responses:
-        '201':
-          description: Webhook endpoint registered
+          description: Streamed audit log data (capped at 10000 rows per call)
         '400':
-          description: Invalid request
+          $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1352,6 +1322,17 @@ components:
         updatedAt: { type: string, format: date-time }
 
     # ---- payloads (services/dto.go) ----
+    RegisterProfile:
+      type: object
+      description: Neutral anti-enumeration registration response profile (omits database ID).
+      properties:
+        username: { type: string }
+        email: { type: string }
+        fullName: { type: string }
+        role: { type: string }
+        isActive: { type: boolean }
+        isEmailVerified: { type: boolean }
+        createdAt: { type: string, format: date-time }
     UserProfile:
       type: object
       properties:
@@ -1362,6 +1343,8 @@ components:
         role: { type: string }
         isActive: { type: boolean }
         isEmailVerified: { type: boolean }
+        isLocked: { type: boolean }
+        lockedUntil: { type: string, format: date-time, nullable: true }
         createdAt: { type: string, format: date-time }
     TokenPair:
       type: object
@@ -1381,11 +1364,18 @@ components:
         ipAddress: { type: string }
         userAgent: { type: string }
         deviceName: { type: string }
-        locationEstimate: { type: string }
+        locationEstimate: { type: string, description: Optional; empty/omitted when geolocation is disabled. }
         createdAt: { type: string, format: date-time }
         lastActiveAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
         isCurrent: { type: boolean }
+    AdminSessionInfo:
+      allOf:
+        - $ref: '#/components/schemas/SessionInfo'
+        - type: object
+          properties:
+            userId: { type: integer }
+            username: { type: string }
 
     # ---- typed envelopes ----
     RegisterResponse:
@@ -1396,7 +1386,7 @@ components:
             data:
               type: object
               properties:
-                profile: { $ref: '#/components/schemas/UserProfile' }
+                profile: { $ref: '#/components/schemas/RegisterProfile' }
     LoginResponse:
       allOf:
         - $ref: '#/components/schemas/Envelope'

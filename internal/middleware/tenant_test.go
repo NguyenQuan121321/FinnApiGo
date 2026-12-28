@@ -91,11 +91,9 @@ func TestTenantMiddleware_Resolution(t *testing.T) {
 			r := gin.New()
 			r.Use(middleware.TenantMiddleware())
 
-			var gotTenantGin string
 			var gotTenantCtx string
 
 			r.GET("/test", func(c *gin.Context) {
-				gotTenantGin = middleware.TenantFromGin(c)
 				gotTenantCtx = middleware.TenantFromContext(c.Request.Context())
 				c.Status(http.StatusOK)
 			})
@@ -109,9 +107,6 @@ func TestTenantMiddleware_Resolution(t *testing.T) {
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 
-			if gotTenantGin != tt.wantTenant {
-				t.Fatalf("TenantFromGin = %q, want %q", gotTenantGin, tt.wantTenant)
-			}
 			if gotTenantCtx != tt.wantTenant {
 				t.Fatalf("TenantFromContext = %q, want %q", gotTenantCtx, tt.wantTenant)
 			}

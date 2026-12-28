@@ -3,7 +3,7 @@ package integration_test
 import (
 	"context"
 	"fmt"
-	"github.com/finnapigo/finnapigo/internal/audit"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,14 +31,11 @@ func setupPhase2DB(t *testing.T) *gorm.DB {
 		&models.Tenant{},
 		&models.User{},
 		&models.Session{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.Permission{},
 		&models.Role{},
 		&models.RolePermission{},
 		&models.UserRole{},
-		&models.TrustedDevice{},
-		&models.WebhookEndpoint{},
-		&models.WebhookDelivery{},
 	)
 	if err != nil {
 		t.Fatalf("AutoMigrate failed: %v", err)
@@ -53,7 +50,6 @@ func TestE2E_Phase2_MultiTenantIsolation(t *testing.T) {
 	ctxTenantA := tenant.WithTenant(context.Background(), "org-apple")
 	ctxTenantB := tenant.WithTenant(context.Background(), "org-banana")
 
-	// 1. Create same username and email in two different tenants
 	userA := &models.User{
 		TenantID: "org-apple",
 		Username: "admin",
@@ -78,7 +74,6 @@ func TestE2E_Phase2_MultiTenantIsolation(t *testing.T) {
 		t.Fatalf("failed to create user in Tenant B (should coexist): %v", err)
 	}
 
-	// 2. Query by email in Tenant A -> gets Tenant A's user
 	foundA, err := userRepo.FindByEmail(ctxTenantA, "admin@company.com")
 	if err != nil || foundA == nil {
 		t.Fatalf("FindByEmail Tenant A failed: %v", err)
@@ -87,7 +82,6 @@ func TestE2E_Phase2_MultiTenantIsolation(t *testing.T) {
 		t.Fatalf("expected Tenant A user, got: %+v", foundA)
 	}
 
-	// 3. Query by email in Tenant B -> gets Tenant B's user
 	foundB, err := userRepo.FindByEmail(ctxTenantB, "admin@company.com")
 	if err != nil || foundB == nil {
 		t.Fatalf("FindByEmail Tenant B failed: %v", err)
@@ -102,13 +96,11 @@ func TestE2E_Phase2_RBAC(t *testing.T) {
 	rbacRepo := repositories.NewRBACRepository(db)
 	ctx := tenant.WithTenant(context.Background(), "corp-main")
 
-	// 1. Insert permissions
 	permRead := &models.Permission{Name: "users:read", Description: "View users"}
 	permWrite := &models.Permission{Name: "users:write", Description: "Edit users"}
 	db.Create(permRead)
 	db.Create(permWrite)
 
-	// 2. Create Role "Editor" with "users:read"
 	editorRole := &models.Role{
 		TenantID: "corp-main",
 		Name:     "Editor",
@@ -120,12 +112,10 @@ func TestE2E_Phase2_RBAC(t *testing.T) {
 	if err := db.Create(&models.User{ID: 77, TenantID: "corp-main", Username: "rbac-owner", Email: "rbac@example.com", Password: "hash"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	// 3. Assign role to user 77
 	if err := rbacRepo.AssignRoleToUser(ctx, 77, editorRole.ID); err != nil {
 		t.Fatalf("AssignRoleToUser failed: %v", err)
 	}
 
-	// 4. Verify permission checks
 	hasRead, err := rbacRepo.UserHasPermission(ctx, 77, "users:read")
 	if err != nil || !hasRead {
 		t.Fatalf("expected users:read allowed, got: %v (err: %v)", hasRead, err)
@@ -137,79 +127,47 @@ func TestE2E_Phase2_RBAC(t *testing.T) {
 	}
 }
 
-func TestE2E_Phase2_AuditHashChainingAndTamperDetection(t *testing.T) {
+func TestE2E_Phase2_DirectAuditTenantIsolation(t *testing.T) {
 	db := setupPhase2DB(t)
-	auditRepo := repositories.NewAuditRepository(db, repositories.WithAuditKeys(audit.EphemeralKeys()))
-	ctx := tenant.WithTenant(context.Background(), "security-org")
+	auditRepo := repositories.NewAuditRepository(db)
+	ctxA := tenant.WithTenant(context.Background(), "security-org-a")
+	ctxB := tenant.WithTenant(context.Background(), "security-org-b")
 
-	// 1. Record series of audit entries
-	events := []string{"login", "password_changed", "totp_enabled", "session_revoked"}
-	for _, ev := range events {
-		auditRepo.Record(ctx, &models.AuditLog{
-			TenantID:  "security-org",
+	for _, ev := range []string{"login", "password_changed", "totp_enabled", "session_revoked"} {
+		auditRepo.Record(ctxA, &models.AuditLog{
+			TenantID:  "security-org-a",
 			Event:     ev,
-			IPAddress: "1.1.1.1",
-			Success:   true,
+			Email:     "secret@org-a.example",
+			IPAddress: "203.0.113.1",
 			Detail:    "event " + ev,
+			Success:   true,
 		})
 	}
+	auditRepo.Record(ctxB, &models.AuditLog{
+		TenantID: "security-org-b",
+		Event:    "login",
+		Success:  true,
+	})
 
-	// 2. Verify audit chain validity
-	valid, err := auditRepo.VerifyChain(ctx, "security-org")
-	if err != nil || !valid {
-		t.Fatalf("VerifyChain failed for untampered ledger: %v", err)
+	rowsA, err := auditRepo.StreamAll(ctxA, "security-org-a")
+	if err != nil || len(rowsA) != 4 {
+		t.Fatalf("StreamAll org-a got len=%d err=%v, want 4", len(rowsA), err)
+	}
+	for _, row := range rowsA {
+		if row.TenantID != "security-org-a" || row.Sequence != nil || row.EventID == "" {
+			t.Fatalf("unexpected direct audit row: %+v", row)
+		}
+		if row.Email != "" || row.IPAddress != "" || row.Detail != "" {
+			t.Fatalf("PII not stripped: %+v", row)
+		}
 	}
 
-	// 3. Tamper with the 2nd record directly in the database!
-	var secondRecord models.AuditLog
-	db.Where("tenant_id = ? AND event = ?", "security-org", "password_changed").First(&secondRecord)
-	db.Model(&secondRecord).Update("event", "tampered")
-
-	// 4. Chain verification MUST FAIL and detect the tamper!
-	validTampered, err := auditRepo.VerifyChain(ctx, "security-org")
-	if validTampered || err == nil {
-		t.Fatal("VerifyChain must fail on tampered audit ledger")
+	adminSvc := services.NewAdminService(nil, nil, nil, auditRepo, nil)
+	csvData, _, err := adminSvc.ExportAuditLogs(ctxA, "csv")
+	if err != nil {
+		t.Fatalf("ExportAuditLogs failed: %v", err)
 	}
-}
-
-func TestE2E_Phase2_TrustedDeviceMFA(t *testing.T) {
-	db := setupPhase2DB(t)
-	tdRepo := repositories.NewTrustedDeviceRepository(db)
-	tdSvc := services.NewTrustedDeviceService(tdRepo)
-	ctx := context.Background()
-
-	if err := db.Create(&models.User{ID: 101, Username: "device-owner", Email: "device@example.com", Password: "hash"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	// 1. Issue trusted device token for user 101
-	token, exp, err := tdSvc.Issue(ctx, 101, "Pixel 9 Pro", "10.0.0.99")
-	if err != nil || token == "" {
-		t.Fatalf("Issue failed: %v", err)
-	}
-	if exp.Before(time.Now().Add(29 * 24 * time.Hour)) {
-		t.Fatalf("expected 30d expiry: %v", exp)
-	}
-
-	// 2. Validate token
-	valid, err := tdSvc.Validate(ctx, 101, token)
-	if err != nil || !valid {
-		t.Fatalf("Validate failed: %v", err)
-	}
-
-	// 3. User lists devices
-	devs, err := tdSvc.ListByUser(ctx, 101)
-	if err != nil || len(devs) != 1 {
-		t.Fatalf("ListByUser unexpected: %+v", devs)
-	}
-
-	// 4. User revokes device
-	if err := tdSvc.Revoke(ctx, devs[0].ID, 101); err != nil {
-		t.Fatalf("Revoke failed: %v", err)
-	}
-
-	// 5. Revoked device cannot validate
-	validRevoked, _ := tdSvc.Validate(ctx, 101, token)
-	if validRevoked {
-		t.Fatal("revoked device must be invalid")
+	if strings.Contains(string(csvData), "security-org-b") || strings.Contains(string(csvData), "secret@org-a.example") {
+		t.Fatalf("export leaked foreign tenant or PII: %s", string(csvData))
 	}
 }

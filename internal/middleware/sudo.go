@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -58,22 +57,6 @@ func SudoMiddleware(jwtMgr *jwt.JWTManager) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		c.Set(CtxSudoUntil, claims.ExpiresAt.UTC())
 		c.Next()
 	}
-}
-
-// SudoUntil returns the expiry of the verified sudo token (zero time when the
-// claims carried none — e.g. a legacy token). Handlers rarely need it; it is
-// exposed for audit logging.
-func SudoUntil(c *gin.Context) time.Time {
-	v, ok := c.Get(CtxSudoUntil)
-	if !ok {
-		return time.Time{}
-	}
-	t, ok := v.(time.Time)
-	if !ok {
-		return time.Time{}
-	}
-	return t
 }

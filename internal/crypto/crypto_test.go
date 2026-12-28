@@ -13,7 +13,7 @@ func testKey() []byte {
 
 func TestEncryptDecrypt_RoundTrip(t *testing.T) {
 	key := testKey()
-	enc, err := Encrypt(key, "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6")
+	enc, err := Encrypt(key, "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6") // gitleaks:allow
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}

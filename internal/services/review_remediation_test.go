@@ -54,7 +54,7 @@ func newReviewEnv(opts ...AuthServiceOption) *reviewEnv {
 		config.AuthConfig{MaxLoginAttempts: 5, LoginLockoutDuration: 15 * time.Minute, NotifyNewIPLogin: true, BcryptCost: hash.MinCost},
 		config.RateLimitConfig{RPS: 100, Burst: 20, LoginPerAccountMax: 10000, LoginCaptchaAfterFails: 5},
 		config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour},
-		e.notify, nil, nil, nil, nil,
+		e.notify, nil, nil, nil,
 		opts...,
 	)
 	return e

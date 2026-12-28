@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/finnapigo/finnapigo/internal/response"
@@ -17,7 +18,7 @@ type AdminServiceInterface interface {
 	LockUser(ctx context.Context, adminID, targetUserID uint, lockDuration time.Duration, ip string) error
 	UnlockUser(ctx context.Context, adminID, targetUserID uint, ip string) error
 	ForceLogout(ctx context.Context, adminID, targetUserID uint, ip string) error
-	ListTenantSessions(ctx context.Context) ([]services.SessionInfo, error)
+	ListTenantSessions(ctx context.Context) ([]services.AdminSessionInfo, error)
 	ExportAuditLogs(ctx context.Context, format string) ([]byte, string, error)
 }
 
@@ -205,17 +206,28 @@ func (h *AdminHandler) ListSessions(c *gin.Context) {
 //	@Produce      text/csv,application/x-ndjson
 //	@Param        format  query     string  false  "Output format (csv or ndjson)"
 //	@Success      200     {string}  string  "Audit export data stream"
+//	@Failure      400     {object}  swagger.ErrorEnvelope
 //	@Failure      401     {object}  swagger.ErrorEnvelope
 //	@Failure      403     {object}  swagger.ErrorEnvelope
 //	@Router       /api/v1/admin/audit-log/export [get]
 func (h *AdminHandler) ExportAuditLog(c *gin.Context) {
-	format := c.DefaultQuery("format", "csv")
+	format := strings.ToLower(strings.TrimSpace(c.DefaultQuery("format", "csv")))
+	var filename string
+	switch format {
+	case "csv":
+		filename = "audit_export.csv"
+	case "ndjson":
+		filename = "audit_export.ndjson"
+	default:
+		response.Respond(c, http.StatusBadRequest, "invalid export format: must be csv or ndjson", nil)
+		return
+	}
 	data, contentType, err := h.svc.ExportAuditLogs(c.Request.Context(), format)
 	if err != nil {
 		respondError(c, err)
 		return
 	}
 
-	c.Header("Content-Disposition", `attachment; filename="audit_export.`+format+`"`)
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
 	c.Data(http.StatusOK, contentType, data)
 }

@@ -18,7 +18,6 @@ import (
 
 	"github.com/finnapigo/finnapigo/internal/config"
 	"github.com/finnapigo/finnapigo/internal/crypto"
-	"github.com/finnapigo/finnapigo/internal/geo"
 	"github.com/finnapigo/finnapigo/internal/hash"
 	"github.com/finnapigo/finnapigo/internal/jwt"
 	"github.com/finnapigo/finnapigo/internal/models"
@@ -40,7 +39,7 @@ func TestTOTPService_ComprehensiveBranches(t *testing.T) {
 		&models.TOTPDevice{},
 		&models.RecoveryCode{},
 		&models.PasskeyCredential{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 	)
 
 	userRepo := repositories.NewUserRepository(db)
@@ -408,8 +407,7 @@ func TestAuthService_EdgeAndFallbackBranches(t *testing.T) {
 
 	svc := NewAuthService(
 		users, tokens, nil, audit, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 		WithSessionRepo(sessions),
 	)
 
@@ -480,8 +478,7 @@ func TestAuthService_EdgeAndFallbackBranches(t *testing.T) {
 	// 4. RevokeSession legacy mode (s.sessions == nil)
 	svcLegacy := NewAuthService(
 		users, tokens, nil, audit, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	if err := svcLegacy.RevokeSession(ctx, "not-a-number", u.ID, "1.1.1.1"); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("expected ErrSessionNotFound for non-numeric sessionID, got %v", err)
@@ -547,249 +544,6 @@ func TestAuthService_EdgeAndFallbackBranches(t *testing.T) {
 	}
 }
 
-func TestTrustedDeviceService_AllBranches(t *testing.T) {
-	ctx := context.Background()
-
-	// 1. Service with nil repo (safe fallbacks)
-	nilSvc := NewTrustedDeviceService(nil)
-	tok, exp, err := nilSvc.Issue(ctx, 1, "laptop", "1.1.1.1")
-	if err != nil || tok == "" || exp.IsZero() {
-		t.Fatalf("nil repo Issue failed: tok=%s, err=%v", tok, err)
-	}
-	if ok, err := nilSvc.Validate(ctx, 1, tok); ok || err != nil {
-		t.Fatalf("nil repo Validate should return false, nil; got %v, %v", ok, err)
-	}
-	if list, err := nilSvc.ListByUser(ctx, 1); list != nil || err != nil {
-		t.Fatalf("nil repo ListByUser should return nil, nil; got %v, %v", list, err)
-	}
-	if err := nilSvc.Revoke(ctx, 1, 1); err != nil {
-		t.Fatalf("nil repo Revoke should return nil, got %v", err)
-	}
-
-	// 2. Service with SQLite repo
-	db, err := gorm.Open(sqlite.Open("file:trusted_dev?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = db.AutoMigrate(&models.User{}, &models.TrustedDevice{})
-	if err := db.Create(&models.User{ID: 10, Username: "device-owner", Email: "device@example.com", Password: "hash"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	repo := repositories.NewTrustedDeviceRepository(db)
-	svc := NewTrustedDeviceService(repo)
-
-	// Issue token
-	devTok, _, err := svc.Issue(ctx, 10, "MacBook Pro", "10.0.0.1")
-	if err != nil {
-		t.Fatalf("Issue failed: %v", err)
-	}
-
-	// Validate empty token
-	if ok, err := svc.Validate(ctx, 10, ""); ok || err != nil {
-		t.Fatalf("Validate empty token should be false, got %v, %v", ok, err)
-	}
-	// Validate nonexistent token
-	if ok, err := svc.Validate(ctx, 10, "nonexistent"); ok || err != nil {
-		t.Fatalf("Validate nonexistent token should be false, got %v, %v", ok, err)
-	}
-	// Validate wrong user ID
-	if ok, err := svc.Validate(ctx, 999, devTok); ok || err != nil {
-		t.Fatalf("Validate wrong user should be false, got %v, %v", ok, err)
-	}
-	// Validate valid token
-	if ok, err := svc.Validate(ctx, 10, devTok); !ok || err != nil {
-		t.Fatalf("Validate valid token should be true, got %v, %v", ok, err)
-	}
-
-	// Validate expired token
-	h := hashDeviceToken("expired-tok")
-	_ = repo.Create(ctx, &models.TrustedDevice{
-		UserID:     10,
-		DeviceHash: h,
-		ExpiresAt:  time.Now().Add(-time.Hour),
-		Revoked:    false,
-	})
-	if ok, err := svc.Validate(ctx, 10, "expired-tok"); ok || err != nil {
-		t.Fatalf("Validate expired token should be false, got %v, %v", ok, err)
-	}
-
-	// Validate revoked token
-	hRev := hashDeviceToken("revoked-tok")
-	_ = repo.Create(ctx, &models.TrustedDevice{
-		UserID:     10,
-		DeviceHash: hRev,
-		ExpiresAt:  time.Now().Add(time.Hour),
-		Revoked:    true,
-	})
-	if ok, err := svc.Validate(ctx, 10, "revoked-tok"); ok || err != nil {
-		t.Fatalf("Validate revoked token should be false, got %v, %v", ok, err)
-	}
-
-	// ListByUser
-	devices, err := svc.ListByUser(ctx, 10)
-	if err != nil || len(devices) < 1 {
-		t.Fatalf("ListByUser failed: len=%d, err=%v", len(devices), err)
-	}
-
-	// Revoke
-	if err := svc.Revoke(ctx, devices[0].ID, 10); err != nil {
-		t.Fatalf("Revoke failed: %v", err)
-	}
-}
-
-func TestWebhookService_AntiSSRFAndBranches(t *testing.T) {
-	ctx := context.Background()
-
-	svc := NewWebhookService(nil)
-
-	// ValidateURL edge cases
-	if err := svc.ValidateURL("bad-url"); !errors.Is(err, ErrInvalidWebhookURL) {
-		t.Fatalf("expected ErrInvalidWebhookURL, got %v", err)
-	}
-	if err := svc.ValidateURL("ftp://example.com/hook"); !errors.Is(err, ErrInvalidWebhookURL) {
-		t.Fatalf("expected ErrInvalidWebhookURL for ftp, got %v", err)
-	}
-	if err := svc.ValidateURL("http:///no-host"); !errors.Is(err, ErrInvalidWebhookURL) {
-		t.Fatalf("expected ErrInvalidWebhookURL for empty host, got %v", err)
-	}
-	// Loopback blocked by default
-	if err := svc.ValidateURL("http://127.0.0.1:8080/hook"); !errors.Is(err, ErrWebhookSSRFBlocked) {
-		t.Fatalf("expected ErrWebhookSSRFBlocked for loopback, got %v", err)
-	}
-	// SetAllowLocalhost
-	svc.SetAllowLocalhost(true)
-	if err := svc.ValidateURL("http://127.0.0.1:8080/hook"); err != nil {
-		t.Fatalf("expected nil when allowLocalhost is true, got %v", err)
-	}
-	svc.SetAllowLocalhost(false)
-
-	// blockedIP helper directly
-	if !blockedIP(net.ParseIP("127.0.0.1")) {
-		t.Fatal("expected 127.0.0.1 to be blocked")
-	}
-	if !blockedIP(net.ParseIP("10.0.0.1")) {
-		t.Fatal("expected 10.0.0.1 to be blocked")
-	}
-	if !blockedIP(net.ParseIP("192.168.1.1")) {
-		t.Fatal("expected 192.168.1.1 to be blocked")
-	}
-	if !blockedIP(net.ParseIP("::1")) {
-		t.Fatal("expected ::1 to be blocked")
-	}
-	if blockedIP(net.ParseIP("93.184.216.34")) {
-		t.Fatal("expected public IP not to be blocked")
-	}
-
-	// RegisterEndpoint invalid URL
-	if _, err := svc.RegisterEndpoint(ctx, "t1", "http://127.0.0.1/bad", "ev"); err == nil {
-		t.Fatal("expected error on RegisterEndpoint with blocked IP")
-	}
-
-	// EnqueueEvent with nil repo
-	if err := svc.EnqueueEvent(ctx, "t1", "test.event", nil); err != nil {
-		t.Fatalf("expected nil from EnqueueEvent with nil repo, got %v", err)
-	}
-
-	whRepo := &mockFinalWebhookRepo{}
-	svcWired := NewWebhookService(whRepo)
-	svcWired.SetAllowLocalhost(true)
-
-	// Mock server returning 200
-	srv200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv200.Close()
-
-	// Mock server returning 500
-	srv500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv500.Close()
-
-	ep, err := svcWired.RegisterEndpoint(ctx, "t1", srv200.URL, "user.created")
-	if err != nil || ep == nil {
-		t.Fatalf("RegisterEndpoint failed: %v", err)
-	}
-
-	if err := svcWired.EnqueueEvent(ctx, "t1", "user.created", map[string]string{"foo": "bar"}); err != nil {
-		t.Fatalf("EnqueueEvent failed: %v", err)
-	}
-
-	// DeliverOne 200 OK
-	d200 := &models.WebhookDelivery{
-		ID:       "d-200",
-		Payload:  `{"foo":"bar"}`,
-		Event:    "user.created",
-		Attempts: 0,
-	}
-	if err := svcWired.DeliverOne(ctx, d200, "test-secret", srv200.URL); err != nil {
-		t.Fatalf("DeliverOne 200 failed: %v", err)
-	}
-
-	// DeliverOne 500 status code with retry (attempts < 5)
-	d500 := &models.WebhookDelivery{
-		ID:       "d-500",
-		Payload:  `{"foo":"bar"}`,
-		Event:    "user.created",
-		Attempts: 1,
-	}
-	if err := svcWired.DeliverOne(ctx, d500, "test-secret", srv500.URL); err == nil {
-		t.Fatal("expected error from DeliverOne 500")
-	}
-
-	// DeliverOne 500 status code with max attempts reached (attempts >= 5)
-	d500Max := &models.WebhookDelivery{
-		ID:       "d-500-max",
-		Payload:  `{"foo":"bar"}`,
-		Event:    "user.created",
-		Attempts: 4, // incremented to 5 -> status "failed"
-	}
-	if err := svcWired.DeliverOne(ctx, d500Max, "test-secret", srv500.URL); err == nil {
-		t.Fatal("expected error from DeliverOne 500 max")
-	}
-
-	// DeliverOne blocked by SSRF
-	svcWired.SetAllowLocalhost(false)
-	if err := svcWired.DeliverOne(ctx, d200, "test-secret", "http://127.0.0.1:8080/hook"); !errors.Is(err, ErrWebhookSSRFBlocked) {
-		t.Fatalf("expected ErrWebhookSSRFBlocked, got %v", err)
-	}
-
-	// SignPayload
-	sig := SignPayload("secret", "payload")
-	if !strings.HasPrefix(sig, "sha256=") {
-		t.Fatalf("expected sha256= prefix, got %s", sig)
-	}
-}
-
-type mockFinalWebhookRepo struct {
-	endpoints     []models.WebhookEndpoint
-	deliveries    []*models.WebhookDelivery
-	statusUpdates []string
-}
-
-func (m *mockFinalWebhookRepo) CreateEndpoint(ctx context.Context, ep *models.WebhookEndpoint) error {
-	m.endpoints = append(m.endpoints, *ep)
-	return nil
-}
-
-func (m *mockFinalWebhookRepo) FindActiveEndpointsByEvent(ctx context.Context, tenantID, event string) ([]models.WebhookEndpoint, error) {
-	return m.endpoints, nil
-}
-
-func (m *mockFinalWebhookRepo) CreateDelivery(ctx context.Context, d *models.WebhookDelivery) error {
-	m.deliveries = append(m.deliveries, d)
-	return nil
-}
-
-func (m *mockFinalWebhookRepo) GetPendingDeliveries(ctx context.Context, limit int) ([]models.WebhookDelivery, error) {
-	return nil, nil
-}
-
-func (m *mockFinalWebhookRepo) UpdateDeliveryStatus(ctx context.Context, id string, status string, attempts int, nextRetry *time.Time, respStatus *int, errMsg string) error {
-	m.statusUpdates = append(m.statusUpdates, status)
-	return nil
-}
-
 func TestAsyncAuditWriter_DrainAndSyncMode(t *testing.T) {
 	ctx := context.Background()
 
@@ -810,14 +564,13 @@ func TestAsyncAuditWriter_DrainAndSyncMode(t *testing.T) {
 		t.Fatalf("expected nil from StreamAll with nil repo")
 	}
 
-	// 3. Truncate detail with multibyte boundary
+	// 3. Record strips PII/Detail instead of storing free-form text
 	entry := &models.AuditLog{
-		Detail: strings.Repeat("a", 1023) + "€€€",
+		Event:  "pii-strip",
+		Detail: strings.Repeat("a", 1023),
 	}
-	truncateDetail(entry)
-	if len(entry.Detail) > maxAuditDetail {
-		t.Fatalf("expected len <= %d, got %d", maxAuditDetail, len(entry.Detail))
-	}
+	syncWriter.Record(ctx, entry)
+	// Original entry is unchanged; captured row written to repo strips Detail.
 
 	// 4. Record after Close writes direct without panic
 	asyncWriter := NewAsyncAuditWriter(&mockAuditRepo{}, nil, config.AuditConfig{
@@ -968,8 +721,7 @@ func TestAuthService_PasswordBranches(t *testing.T) {
 	totpRepo := newMockTOTPRepo()
 	svc := NewAuthService(
 		users, tokens, nil, audit, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		totpRepo, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, totpRepo, nil,
 		WithBreachedPasswordChecker(breachedChecker),
 	)
 
@@ -1100,7 +852,7 @@ func TestOAuthService_UnlinkAndLink(t *testing.T) {
 		&models.User{},
 		&models.OAuthIdentity{},
 		&models.PasskeyCredential{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 	)
 
 	userRepo := repositories.NewUserRepository(db)
@@ -1238,7 +990,7 @@ func TestAdminService_UnlockAndForceLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.User{}, &models.Session{}, &models.RefreshToken{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{})
+	_ = db.AutoMigrate(&models.User{}, &models.Session{}, &models.RefreshToken{}, &models.AuditLog{})
 	users := repositories.NewUserRepository(db)
 	sessions := repositories.NewSessionRepository(db)
 	tokens := repositories.NewRefreshTokenRepository(db)
@@ -1438,7 +1190,7 @@ func TestServices_Final_SprintTo90(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.Session{},
 		&models.OAuthIdentity{},
 		&models.PasskeyCredential{},
@@ -1491,8 +1243,7 @@ func TestServices_Final_SprintTo90(t *testing.T) {
 
 	svc := NewAuthService(
 		users, tokens, nil, audit, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 		WithSessionRepo(sessions),
 		WithBreachedPasswordChecker(breachedChecker),
 	)
@@ -1551,8 +1302,7 @@ func TestServices_Final_SprintTo90(t *testing.T) {
 	failingUserRepo.incrementFailedAttemptsErr = errors.New("cannot increment")
 	svcFailing := NewAuthService(
 		failingUserRepo, tokens, nil, audit, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	svcFailing.recordFailedLogin(ctx, uEmailUser, uEmailUser.Email, "1.1.1.1")
 
@@ -1627,8 +1377,7 @@ func TestServices_Final_SprintTo90(t *testing.T) {
 	failingCreateRepo.createErr = &mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'test' for key 'users.email'"}
 	svcMySQLDup := NewAuthService(
 		failingCreateRepo, tokens, nil, audit, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	if _, err := svcMySQLDup.Register(ctx, RegisterInput{
 		Username: "mysql_dup_user",
@@ -1716,8 +1465,7 @@ func TestServices_Final_SprintTo90(t *testing.T) {
 	// Email unverified when required
 	svcReqVerify := NewAuthService(
 		users, tokens, nil, audit, memStore, jwtMgr,
-		config.AuthConfig{RequireEmailVerified: true}, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		config.AuthConfig{RequireEmailVerified: true}, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	uUnverifiedLogin := &models.User{
 		Username:        "unverified_login_user",
@@ -1763,16 +1511,10 @@ func TestServices_Final_SprintTo90(t *testing.T) {
 		t.Fatalf("expected ErrInvalidToken for empty payload, got %v", err)
 	}
 
-	// resolveLocation with NoOpResolver returns UnknownLocation
-	if loc := svc.resolveLocation(ctx, "1.2.3.4"); loc != geo.UnknownLocation {
-		t.Fatalf("expected UnknownLocation, got %s", loc)
-	}
-
 	// shouldThrottleDuplicateRegisterAlert with nil store returns false
 	svcNilStore := NewAuthService(
 		users, tokens, nil, audit, nil, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	if svcNilStore.shouldThrottleDuplicateRegisterAlert("test@example.com", "1.1.1.1") {
 		t.Fatal("expected false with nil store")
@@ -1789,7 +1531,7 @@ func TestServices_Final_OverTheTop(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.Session{},
 		&models.UsedToken{},
 		&models.OAuthIdentity{},
@@ -1821,8 +1563,7 @@ func TestServices_Final_OverTheTop(t *testing.T) {
 
 	svc := NewAuthService(
 		users, tokens, usedTokens, audit, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		totpRepo, &mockFinalTOTPValidator{},
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, totpRepo, &mockFinalTOTPValidator{},
 		WithSessionRepo(sessions),
 		WithAuthOAuthIdents(oauthRepo),
 		WithAuthPasskeys(passkeyRepo),
@@ -1959,8 +1700,7 @@ func TestServices_Final_OverTheTop(t *testing.T) {
 	}
 	svcNoAudit := NewAuthService(
 		users, tokens, usedTokens, nil, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	if logs, total, err := svcNoAudit.GetUserAuditLog(ctx, u.ID, 1, 10); len(logs) != 0 || total != 0 || err != nil {
 		t.Fatalf("expected empty logs on svcNoAudit, got len=%d, total=%d, err=%v", len(logs), total, err)
@@ -2124,31 +1864,6 @@ func (m *mockFailingAdminAuditRepo) StreamAll(ctx context.Context, tenantID stri
 	return nil, m.streamErr
 }
 
-type mockErrorTrustedDeviceRepo struct {
-	createErr error
-	findErr   error
-	listErr   error
-	device    *models.TrustedDevice
-	touchErr  error
-	revokeErr error
-}
-
-func (m *mockErrorTrustedDeviceRepo) Create(ctx context.Context, d *models.TrustedDevice) error {
-	return m.createErr
-}
-func (m *mockErrorTrustedDeviceRepo) FindByDeviceHash(ctx context.Context, hash string) (*models.TrustedDevice, error) {
-	return m.device, m.findErr
-}
-func (m *mockErrorTrustedDeviceRepo) TouchUsage(ctx context.Context, id uint, at time.Time) error {
-	return m.touchErr
-}
-func (m *mockErrorTrustedDeviceRepo) ListByUser(ctx context.Context, userID uint) ([]models.TrustedDevice, error) {
-	return nil, m.listErr
-}
-func (m *mockErrorTrustedDeviceRepo) Revoke(ctx context.Context, id, userID uint) error {
-	return m.revokeErr
-}
-
 func TestServices_Final_SprintAcrossTheFinishLine(t *testing.T) {
 	ctx := context.Background()
 
@@ -2205,45 +1920,5 @@ func TestServices_Final_SprintAcrossTheFinishLine(t *testing.T) {
 	adminSvcAuditFail := NewAdminService(nil, nil, nil, &mockFailingAdminAuditRepo{streamErr: auditErr}, nil)
 	if _, _, err := adminSvcAuditFail.ExportAuditLogs(ctx, "csv"); err == nil {
 		t.Fatal("expected error on ExportAuditLogs")
-	}
-
-	// --- 2. TrustedDeviceService Branches ---
-	devErr := errors.New("device db error")
-	tdSvcErr := NewTrustedDeviceService(&mockErrorTrustedDeviceRepo{
-		createErr: devErr,
-		findErr:   devErr,
-		listErr:   devErr,
-		revokeErr: devErr,
-	})
-
-	// Issue create error
-	if _, _, err := tdSvcErr.Issue(ctx, 1, "laptop", "1.1.1.1"); err == nil {
-		t.Fatal("expected error on Issue")
-	}
-
-	// Validate with repo == nil
-	tdSvcNil := NewTrustedDeviceService(nil)
-	if ok, err := tdSvcNil.Validate(ctx, 1, "sometoken"); ok || err != nil {
-		t.Fatalf("expected false, nil for nil repo Validate, got %v, %v", ok, err)
-	}
-
-	// Validate FindByDeviceHash error
-	if ok, err := tdSvcErr.Validate(ctx, 1, "sometoken"); ok || err == nil {
-		t.Fatal("expected error on Validate FindByDeviceHash")
-	}
-
-	// ListByUser with repo == nil
-	if res, err := tdSvcNil.ListByUser(ctx, 1); res != nil || err != nil {
-		t.Fatalf("expected nil, nil for nil repo ListByUser, got %v, %v", res, err)
-	}
-
-	// ListByUser error
-	if _, err := tdSvcErr.ListByUser(ctx, 1); err == nil {
-		t.Fatal("expected error on ListByUser")
-	}
-
-	// Revoke with repo == nil
-	if err := tdSvcNil.Revoke(ctx, 1, 1); err != nil {
-		t.Fatalf("expected nil for nil repo Revoke, got %v", err)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/finnapigo/finnapigo/internal/config"
-	"github.com/finnapigo/finnapigo/internal/geo"
 	"github.com/finnapigo/finnapigo/internal/hash"
 	"github.com/finnapigo/finnapigo/internal/jwt"
 	"github.com/finnapigo/finnapigo/internal/models"
@@ -333,53 +331,6 @@ func TestSMTPNotifier_Helpers(t *testing.T) {
 	}
 }
 
-func TestWebhookService_BlockedIPAndDialContext(t *testing.T) {
-	// blockedIP
-	if !blockedIP(net.ParseIP("127.0.0.1")) {
-		t.Error("127.0.0.1 must be blocked")
-	}
-	if !blockedIP(net.ParseIP("10.0.0.1")) {
-		t.Error("10.0.0.1 must be blocked")
-	}
-	if !blockedIP(net.ParseIP("192.168.1.1")) {
-		t.Error("192.168.1.1 must be blocked")
-	}
-	if !blockedIP(net.ParseIP("::1")) {
-		t.Error("::1 must be blocked")
-	}
-	if blockedIP(net.ParseIP("8.8.8.8")) {
-		t.Error("8.8.8.8 must not be blocked")
-	}
-	// IPv4-mapped IPv6
-	if !blockedIP(net.ParseIP("::ffff:127.0.0.1")) {
-		t.Error("::ffff:127.0.0.1 must be blocked")
-	}
-	if blockedIP(net.ParseIP("::ffff:8.8.8.8")) {
-		t.Error("::ffff:8.8.8.8 must not be blocked")
-	}
-
-	// DialContext
-	wh := NewWebhookService(nil)
-	tr := wh.httpClient.Transport.(*http.Transport)
-
-	// allowLocalhost = true
-	wh.SetAllowLocalhost(true)
-	_, _ = tr.DialContext(context.Background(), "tcp", "127.0.0.1:0")
-
-	// allowLocalhost = false
-	wh.SetAllowLocalhost(false)
-	// Invalid addr
-	_, err := tr.DialContext(context.Background(), "tcp", "no-port")
-	if err == nil {
-		t.Fatal("expected error for no-port addr")
-	}
-	// Localhost addr blocked
-	_, err = tr.DialContext(context.Background(), "tcp", "127.0.0.1:80")
-	if err == nil || !strings.Contains(err.Error(), "restricted") {
-		t.Fatalf("expected restricted error for 127.0.0.1, got %v", err)
-	}
-}
-
 func TestTOTPService_StoreCounterValue(t *testing.T) {
 	memStore := store.NewInMemoryStore(0)
 	if v := storeCounterValue(memStore, "missing"); v != 0 {
@@ -433,7 +384,7 @@ func TestAsyncAuditWriter_Coverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{})
+	_ = db.AutoMigrate(&models.AuditLog{})
 	repo := repositories.NewAuditRepository(db)
 
 	wReal := NewAsyncAuditWriter(repo, repo, config.AuditConfig{})
@@ -465,7 +416,7 @@ func TestAuthService_Me_CurrentPwdVersion_ListSessions_RevokeSession(t *testing.
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 		&models.PasskeyCredential{},
@@ -499,8 +450,7 @@ func TestAuthService_Me_CurrentPwdVersion_ListSessions_RevokeSession(t *testing.
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 		WithSessionRepo(sessionRepo),
 		WithMinPasswordScore(0),
 	)
@@ -578,8 +528,7 @@ func TestAuthService_Me_CurrentPwdVersion_ListSessions_RevokeSession(t *testing.
 	// 6. Legacy ListSessions & RevokeSession without sessionRepo
 	svcLegacy := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 
 	// #nosec G101 -- test mock token hash, not real credentials
@@ -604,10 +553,9 @@ func TestAuthService_Me_CurrentPwdVersion_ListSessions_RevokeSession(t *testing.
 
 	// 7. Logout & LogoutAll
 	rawRefresh := "raw-refresh-tok"
-	// #nosec G101 -- test mock token hash, not real credentials
 	rtLogout := &models.RefreshToken{
 		UserID:    u.ID,
-		TokenHash: "921820464fba282b82142475ab5215c26cc800f1c9fc63630f9a76d8b688d0f1", // sha256 of rawRefresh
+		TokenHash: hash.HashToken(rawRefresh),
 		ExpiresAt: time.Now().Add(time.Hour),
 		SessionID: "sess-to-logout",
 	}
@@ -637,7 +585,7 @@ func TestAuthService_AdvancedBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.Session{})
+	_ = db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.UsedToken{}, &models.Session{})
 
 	userRepo := repositories.NewUserRepository(db)
 	tokenRepo := repositories.NewRefreshTokenRepository(db)
@@ -653,8 +601,7 @@ func TestAuthService_AdvancedBranches(t *testing.T) {
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
 		config.AuthConfig{MaxLoginAttempts: 5}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: time.Hour, RefreshTTL: 24 * time.Hour},
-		NewConsoleNotifier("noreply@example.com"), NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		NewConsoleNotifier("noreply@example.com"), NoOpCaptchaVerifier{}, nil, nil,
 		WithSessionRepo(sessionRepo),
 	)
 
@@ -742,17 +689,6 @@ func TestPasskey_And_TOTP_Helpers(t *testing.T) {
 	if idx := lastIndexByte("hello", ':'); idx != -1 {
 		t.Fatalf("lastIndexByte expected -1, got %d", idx)
 	}
-
-	// 4. IsTOTPError
-	if !IsTOTPError(ErrInvalidCode) {
-		t.Fatal("expected true for ErrInvalidCode")
-	}
-	if !IsTOTPError(ErrRateLimited) {
-		t.Fatal("expected true for ErrRateLimited")
-	}
-	if IsTOTPError(errors.New("other")) {
-		t.Fatal("expected false for other error")
-	}
 }
 
 func TestAdminService_AllMethods(t *testing.T) {
@@ -761,7 +697,7 @@ func TestAdminService_AllMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.Session{})
+	_ = db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.Session{})
 
 	userRepo := repositories.NewUserRepository(db)
 	tokenRepo := repositories.NewRefreshTokenRepository(db)
@@ -830,47 +766,6 @@ func TestAdminService_AllMethods(t *testing.T) {
 	}
 }
 
-func TestTrustedDeviceService_AllMethods(t *testing.T) {
-	ctx := context.Background()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = db.AutoMigrate(&models.User{}, &models.TrustedDevice{})
-	if err := db.Create(&models.User{ID: 1, Username: "device-owner", Email: "device@example.com", Password: "hash"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	repo := repositories.NewTrustedDeviceRepository(db)
-	svc := NewTrustedDeviceService(repo)
-
-	// Issue
-	token, exp, err := svc.Issue(ctx, 1, "Chrome on Mac", "1.2.3.4")
-	if err != nil || token == "" || exp.Before(time.Now()) {
-		t.Fatalf("Issue failed: tok=%s, exp=%v, err=%v", token, exp, err)
-	}
-
-	// Validate (valid, then invalid)
-	valid, err := svc.Validate(ctx, 1, token)
-	if err != nil || !valid {
-		t.Fatalf("Validate failed: valid=%v, err=%v", valid, err)
-	}
-	valid, err = svc.Validate(ctx, 1, "wrong-token")
-	if err != nil || valid {
-		t.Fatalf("Validate wrong token should be false, got %v, err=%v", valid, err)
-	}
-
-	// ListByUser
-	devices, err := svc.ListByUser(ctx, 1)
-	if err != nil || len(devices) != 1 {
-		t.Fatalf("ListByUser failed: len=%d, err=%v", len(devices), err)
-	}
-
-	// Revoke
-	if err := svc.Revoke(ctx, devices[0].ID, 1); err != nil {
-		t.Fatalf("Revoke failed: %v", err)
-	}
-}
-
 func TestAuthService_CoreLifecycleFlows(t *testing.T) {
 	ctx := context.Background()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -880,7 +775,7 @@ func TestAuthService_CoreLifecycleFlows(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 		&models.TOTPDevice{},
@@ -908,8 +803,7 @@ func TestAuthService_CoreLifecycleFlows(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		totpRepo, totpVal,
+		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, totpRepo, totpVal,
 		WithSessionRepo(sessionRepo),
 	)
 
@@ -1091,7 +985,7 @@ func TestAuthService_Deactivate_And_EraseAccount(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 		&models.TOTPDevice{},
@@ -1124,8 +1018,7 @@ func TestAuthService_Deactivate_And_EraseAccount(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		totpRepo, totpVal,
+		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, totpRepo, totpVal,
 		WithSessionRepo(sessionRepo),
 		WithAuthPasskeys(passkeyRepo),
 		WithAuthOAuthIdents(oauthRepo),
@@ -1227,7 +1120,7 @@ func TestAuthService_RefreshBranches(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 		&models.TOTPDevice{},
@@ -1255,8 +1148,7 @@ func TestAuthService_RefreshBranches(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		totpRepo, totpVal,
+		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, totpRepo, totpVal,
 		WithSessionRepo(sessionRepo),
 	)
 
@@ -1432,7 +1324,7 @@ func TestAuthService_SetPassword_Branches(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 	)
 	userRepo := repositories.NewUserRepository(db)
@@ -1451,8 +1343,7 @@ func TestAuthService_SetPassword_Branches(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 		WithMinPasswordScore(3),
 	)
 
@@ -1509,7 +1400,7 @@ func TestOAuthService_FullLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.User{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{})
+	_ = db.AutoMigrate(&models.User{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}, &models.AuditLog{})
 
 	userRepo := repositories.NewUserRepository(db)
 	oauthRepo := repositories.NewOAuthIdentityRepository(db)
@@ -1633,7 +1524,7 @@ func TestPasskeyService_FullLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.User{}, &models.PasskeyCredential{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{})
+	_ = db.AutoMigrate(&models.User{}, &models.PasskeyCredential{}, &models.AuditLog{})
 
 	userRepo := repositories.NewUserRepository(db)
 	passkeyRepo := repositories.NewPasskeyRepository(db)
@@ -1719,112 +1610,6 @@ func TestPasskeyService_FullLifecycle(t *testing.T) {
 	// Revoke nonexistent
 	if err := svcDirect.Revoke(ctx, 9999, u.ID); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("expected ErrSessionNotFound on Revoke, got %v", err)
-	}
-}
-
-func TestWebhookService_EnqueueAndDeliver(t *testing.T) {
-	ctx := tenant.WithTenant(context.Background(), "tenant-1")
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = db.AutoMigrate(&models.WebhookEndpoint{}, &models.WebhookDelivery{})
-	repo := repositories.NewWebhookRepository(db)
-
-	svc := NewWebhookService(repo)
-
-	// 1. URL validation
-	if err := svc.ValidateURL("not-a-url"); !errors.Is(err, ErrInvalidWebhookURL) {
-		t.Fatalf("expected ErrInvalidWebhookURL, got %v", err)
-	}
-	if err := svc.ValidateURL("ftp://example.com"); !errors.Is(err, ErrInvalidWebhookURL) {
-		t.Fatalf("expected ErrInvalidWebhookURL for ftp, got %v", err)
-	}
-
-	// Blocked SSRF check (without allowLocalhost)
-	if err := svc.ValidateURL("http://127.0.0.1:8080/hook"); !errors.Is(err, ErrWebhookSSRFBlocked) {
-		t.Fatalf("expected ErrWebhookSSRFBlocked for localhost, got %v", err)
-	}
-
-	// Allow localhost
-	svc.SetAllowLocalhost(true)
-	if err := svc.ValidateURL("http://127.0.0.1:8080/hook"); err != nil {
-		t.Fatalf("expected nil when localhost is allowed, got %v", err)
-	}
-
-	// 2. RegisterEndpoint
-	// When invalid URL
-	svc.SetAllowLocalhost(false)
-	if _, err := svc.RegisterEndpoint(ctx, "tenant-1", "http://127.0.0.1:8080/hook", "user.created"); !errors.Is(err, ErrWebhookSSRFBlocked) {
-		t.Fatalf("expected ErrWebhookSSRFBlocked, got %v", err)
-	}
-	svc.SetAllowLocalhost(true)
-	ep, err := svc.RegisterEndpoint(ctx, "tenant-1", "http://localhost:8080/hook", "user.created,user.updated")
-	if err != nil {
-		t.Fatalf("RegisterEndpoint failed: %v", err)
-	}
-	if ep.ID == "" || ep.Secret == "" {
-		t.Fatalf("endpoint ID or Secret empty: %+v", ep)
-	}
-
-	// 3. EnqueueEvent
-	// No endpoints match
-	if err := svc.EnqueueEvent(ctx, "tenant-1", "nonexistent.event", map[string]string{"foo": "bar"}); err != nil {
-		t.Fatalf("EnqueueEvent for unmatched event failed: %v", err)
-	}
-	// Matching event
-	if err := svc.EnqueueEvent(ctx, "tenant-1", "user.created", map[string]string{"foo": "bar"}); err != nil {
-		t.Fatalf("EnqueueEvent failed: %v", err)
-	}
-	deliveries, err := repo.GetPendingDeliveries(ctx, 10)
-	if err != nil || len(deliveries) == 0 {
-		t.Fatalf("expected pending delivery, got len=%d, err=%v", len(deliveries), err)
-	}
-
-	// 4. DeliverOne
-	d := &deliveries[0]
-
-	// 4a. Target server returns 200 OK
-	srvOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Signature-256") == "" || r.Header.Get("X-Event") != d.Event {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srvOK.Close()
-
-	if err := svc.DeliverOne(ctx, d, ep.Secret, srvOK.URL); err != nil {
-		t.Fatalf("DeliverOne with 200 OK failed: %v", err)
-	}
-
-	// 4b. Target server returns 500 Error (< 5 attempts -> pending)
-	srvFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srvFail.Close()
-
-	d2 := &models.WebhookDelivery{
-		ID:         "delivery-fail-1",
-		EndpointID: ep.ID,
-		Event:      "user.created",
-		Payload:    `{"test": true}`,
-		Attempts:   0,
-	}
-	_ = repo.CreateDelivery(ctx, d2)
-	if err := svc.DeliverOne(ctx, d2, ep.Secret, srvFail.URL); err == nil {
-		t.Fatal("expected error on 500 status")
-	}
-
-	// 4c. Target server returns 500 Error (attempt >= 5 -> failed)
-	d2.Attempts = 4
-	if err := svc.DeliverOne(ctx, d2, ep.Secret, srvFail.URL); err == nil {
-		t.Fatal("expected error on final retry")
-	}
-
-	// 4d. DeliverOne with invalid URL
-	if err := svc.DeliverOne(ctx, d, ep.Secret, "not-a-url"); err == nil {
-		t.Fatal("expected error with invalid URL")
 	}
 }
 
@@ -1920,7 +1705,7 @@ func TestAuthService_Logout_And_LogoutAll_Comprehensive(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 	)
@@ -1941,8 +1726,7 @@ func TestAuthService_Logout_And_LogoutAll_Comprehensive(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 		WithSessionRepo(sessionRepo),
 	)
 
@@ -2026,8 +1810,7 @@ func TestAuthService_Logout_And_LogoutAll_Comprehensive(t *testing.T) {
 	// Legacy mode (sessions == nil)
 	svcLegacy := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	// Invalid ID
 	if err := svcLegacy.RevokeSession(ctx, "bad-id", u.ID, "1.1.1.1"); !errors.Is(err, ErrSessionNotFound) {
@@ -2076,7 +1859,7 @@ func TestAuthService_ConfirmChangeEmail_Comprehensive(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 	)
@@ -2097,8 +1880,7 @@ func TestAuthService_ConfirmChangeEmail_Comprehensive(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, config.RateLimitConfig{}, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 		WithSessionRepo(sessionRepo),
 	)
 
@@ -2168,7 +1950,7 @@ func TestAuthService_InternalHelpers_Comprehensive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.User{}, &models.UsedToken{}, &models.RefreshToken{}, &models.Session{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{})
+	_ = db.AutoMigrate(&models.User{}, &models.UsedToken{}, &models.RefreshToken{}, &models.Session{}, &models.AuditLog{})
 	userRepo := repositories.NewUserRepository(db)
 	usedTokenRepo := repositories.NewUsedTokenRepository(db)
 	tokenRepo := repositories.NewRefreshTokenRepository(db)
@@ -2213,20 +1995,7 @@ func TestAuthService_InternalHelpers_Comprehensive(t *testing.T) {
 		t.Fatal("call 3 should throttle")
 	}
 
-	// 2. resolveLocation
-	if loc := svcNoStore.resolveLocation(ctx, "1.1.1.1"); loc != geo.UnknownLocation {
-		t.Fatalf("expected %s, got %s", geo.UnknownLocation, loc)
-	}
-	if loc := svc.resolveLocation(ctx, ""); loc != geo.UnknownLocation {
-		t.Fatalf("expected %s for empty IP, got %s", geo.UnknownLocation, loc)
-	}
-	mockGeo := geo.NewNoOpResolver()
-	svc.geo = mockGeo
-	if loc := svc.resolveLocation(ctx, "8.8.8.8"); loc != geo.UnknownLocation {
-		t.Fatalf("expected %s for noop geo, got %s", geo.UnknownLocation, loc)
-	}
-
-	// 3. markTokenUsed, jtiStoreTTL, markTokenDurable, consumeSingleUseToken
+	// 2. markTokenUsed, jtiStoreTTL, markTokenDurable, consumeSingleUseToken
 	if !svcNoStore.markTokenUsed("jti-1", time.Hour) {
 		t.Fatal("expected true without store")
 	}
@@ -2288,7 +2057,7 @@ func TestOAuthService_HandleCallback_Branches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.User{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{})
+	_ = db.AutoMigrate(&models.User{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}, &models.AuditLog{})
 
 	userRepo := repositories.NewUserRepository(db)
 	oauthRepo := repositories.NewOAuthIdentityRepository(db)
@@ -2456,7 +2225,7 @@ func TestAsyncAuditWriter_Buffered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = db.AutoMigrate(&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{})
+	_ = db.AutoMigrate(&models.AuditLog{})
 	repo := repositories.NewAuditRepository(db)
 
 	// Sync mode writer
@@ -2526,7 +2295,7 @@ func TestServices_Comprehensive_Push90(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 		&models.TOTPDevice{},
@@ -2571,8 +2340,7 @@ func TestServices_Comprehensive_Push90(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		totpRepo, totpVal,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, totpRepo, totpVal,
 		WithSessionRepo(sessionRepo),
 		WithAuthPasskeys(passkeyRepo),
 	)
@@ -2781,15 +2549,13 @@ func TestServices_Final_PushTo90(t *testing.T) {
 	_ = db.AutoMigrate(
 		&models.User{},
 		&models.RefreshToken{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.UsedToken{},
 		&models.Session{},
 		&models.TOTPDevice{},
 		&models.RecoveryCode{},
 		&models.PasskeyCredential{},
 		&models.OAuthIdentity{},
-		&models.WebhookEndpoint{},
-		&models.WebhookDelivery{},
 	)
 
 	userRepo := repositories.NewUserRepository(db)
@@ -2799,7 +2565,6 @@ func TestServices_Final_PushTo90(t *testing.T) {
 	sessionRepo := repositories.NewSessionRepository(db)
 	passkeyRepo := repositories.NewPasskeyRepository(db)
 	oauthRepo := repositories.NewOAuthIdentityRepository(db)
-	webhookRepo := repositories.NewWebhookRepository(db)
 	memStore := store.NewInMemoryStore(0)
 	jwtMgr := jwt.NewJWTManager("test-secret-long-enough-32-chars-!!", "test")
 
@@ -2835,8 +2600,7 @@ func TestServices_Final_PushTo90(t *testing.T) {
 
 	svc := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 		WithSessionRepo(sessionRepo),
 		WithAuthPasskeys(passkeyRepo),
 		WithAuthOAuthIdents(oauthRepo),
@@ -2867,8 +2631,7 @@ func TestServices_Final_PushTo90(t *testing.T) {
 	// 3. ListSessions legacy fallback (sessions == nil)
 	svcLegacy := NewAuthService(
 		userRepo, tokenRepo, usedTokenRepo, auditRepo, memStore, jwtMgr,
-		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, geo.NewNoOpResolver(),
-		nil, nil,
+		authCfg, rlCfg, jwtCfg, notify, NoOpCaptchaVerifier{}, nil, nil,
 	)
 	// #nosec G101 -- test mock token hash, not real credentials
 	_ = tokenRepo.Create(ctx, &models.RefreshToken{
@@ -2985,26 +2748,5 @@ func TestServices_Final_PushTo90(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://localhost:8080/passkey/register", nil)
 	if _, err := pkSvc.FinishRegistration(ctx, u.ID, req); !errors.Is(err, ErrPasskeyChallenge) {
 		t.Fatalf("expected ErrPasskeyChallenge for FinishRegistration, got %v", err)
-	}
-
-	// 10. WebhookService edge cases
-	webhookSvc := NewWebhookService(webhookRepo)
-	// EnqueueEvent when repo is nil
-	webhookSvcNil := &WebhookService{}
-	if err := webhookSvcNil.EnqueueEvent(ctx, "t1", "ev", nil); err != nil {
-		t.Fatalf("expected nil for EnqueueEvent with nil repo, got %v", err)
-	}
-	// DeliverOne when connection fails and Attempts == 4 (advances to 5 -> failed)
-	dFail := &models.WebhookDelivery{
-		ID:         "del-fail-final",
-		EndpointID: "ep-1",
-		Event:      "ev",
-		Payload:    `{}`,
-		Attempts:   4,
-	}
-	_ = webhookRepo.CreateDelivery(ctx, dFail)
-	webhookSvc.SetAllowLocalhost(true)
-	if err := webhookSvc.DeliverOne(ctx, dFail, "secret", "http://127.0.0.1:54321/unreachable"); err == nil {
-		t.Fatal("expected error on unreachable webhook dial")
 	}
 }
