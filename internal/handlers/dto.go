@@ -1,6 +1,10 @@
 package handlers
 
-import "github.com/finnapigo/finnapigo/internal/services"
+import (
+	"time"
+
+	"github.com/finnapigo/finnapigo/internal/services"
+)
 
 // HTTP request/response payload structs. Each endpoint that accepts a body has
 // a dedicated struct with gin binding tags — never accept raw maps.
@@ -81,9 +85,22 @@ type MFALoginVerifyRequest struct {
 
 // ---- response payloads ----
 
+// RegisterProfile is the neutral anti-enumeration registration payload.
+// It omits database ID so duplicate registrations are indistinguishable
+// from newly created accounts.
+type RegisterProfile struct {
+	Username        string    `json:"username"`
+	Email           string    `json:"email"`
+	FullName        string    `json:"fullName"`
+	Role            string    `json:"role"`
+	IsActive        bool      `json:"isActive"`
+	IsEmailVerified bool      `json:"isEmailVerified"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
 // §1.1 — RegisterResponse no longer carries the verification token.
 type RegisterResponse struct {
-	Profile services.UserProfile `json:"profile"`
+	Profile RegisterProfile `json:"profile"`
 }
 
 type LoginResponse struct {

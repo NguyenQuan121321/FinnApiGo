@@ -1,6 +1,7 @@
 package services_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -621,5 +622,80 @@ func TestAdminService_ExportAuditLogs(t *testing.T) {
 	data, mime, err = svc.ExportAuditLogs(ctx, "csv")
 	if err != nil || mime != "text/csv" || len(data) == 0 {
 		t.Fatalf("ExportAuditLogs csv failed: len=%d, mime=%s, err=%v", len(data), mime, err)
+	}
+
+	// 3. Invalid format rejected
+	if _, _, err := svc.ExportAuditLogs(ctx, "xml"); !errors.Is(err, services.ErrInvalidInput) {
+		t.Fatalf("ExportAuditLogs invalid format got err=%v, want ErrInvalidInput", err)
+	}
+
+	// 4. Row cap enforced at DefaultMaxAuditExportRows (10000)
+	auditRepo.logs = auditRepo.logs[:0]
+	for i := 0; i < services.DefaultMaxAuditExportRows+5; i++ {
+		auditRepo.logs = append(auditRepo.logs, &models.AuditLog{
+			ID:        uint(i + 1),
+			TenantID:  "tenant-export",
+			Event:     models.AuditEventLogin,
+			Success:   true,
+			CreatedAt: time.Now(),
+		})
+	}
+	csvData, _, err := svc.ExportAuditLogs(ctx, "csv")
+	if err != nil {
+		t.Fatalf("ExportAuditLogs capped csv failed: %v", err)
+	}
+	// 1 header line + 10000 data rows
+	if got := bytes.Count(bytes.TrimSpace(csvData), []byte("\n")) + 1; got != services.DefaultMaxAuditExportRows+1 {
+		t.Fatalf("capped csv line count=%d, want %d", got, services.DefaultMaxAuditExportRows+1)
+	}
+	ndjsonData, _, err := svc.ExportAuditLogs(ctx, "ndjson")
+	if err != nil {
+		t.Fatalf("ExportAuditLogs capped ndjson failed: %v", err)
+	}
+	if got := bytes.Count(bytes.TrimSpace(ndjsonData), []byte("\n")) + 1; got != services.DefaultMaxAuditExportRows {
+		t.Fatalf("capped ndjson line count=%d, want %d", got, services.DefaultMaxAuditExportRows)
+	}
+}
+
+func TestAdminService_ListUsersLockFieldsAndSessionUsernames(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "tenant-alpha")
+	userRepo := newMockAdminUserRepo()
+	futureLock := time.Now().UTC().Add(time.Hour)
+	pastLock := time.Now().UTC().Add(-time.Hour)
+	userRepo.users[10] = &models.User{ID: 10, TenantID: "tenant-alpha", Username: "locked_user", Email: "l@a.local", IsActive: true, LockedUntil: &futureLock}
+	userRepo.users[11] = &models.User{ID: 11, TenantID: "tenant-alpha", Username: "expired_lock", Email: "e@a.local", IsActive: true, LockedUntil: &pastLock}
+	userRepo.users[12] = &models.User{ID: 12, TenantID: "tenant-alpha", Username: "open_user", Email: "o@a.local", IsActive: true}
+
+	sessionRepo := &mockAdminSessionRepo{
+		sessions: []models.Session{
+			{ID: "sess-10", TenantID: "tenant-alpha", UserID: 10, DeviceName: "Laptop"},
+		},
+	}
+	svc := services.NewAdminService(userRepo, sessionRepo, nil, nil, nil)
+
+	users, total, err := svc.ListUsers(ctx, 1, 20, "")
+	if err != nil || total != 3 {
+		t.Fatalf("ListUsers total=%d err=%v", total, err)
+	}
+	byName := make(map[string]services.UserProfile, len(users))
+	for _, u := range users {
+		byName[u.Username] = u
+	}
+	if !byName["locked_user"].IsLocked || byName["locked_user"].LockedUntil == nil {
+		t.Fatalf("expected locked_user to have isLocked=true and lockedUntil set: %+v", byName["locked_user"])
+	}
+	if byName["expired_lock"].IsLocked || byName["expired_lock"].LockedUntil != nil {
+		t.Fatalf("expected expired_lock to have isLocked=false and lockedUntil=nil: %+v", byName["expired_lock"])
+	}
+	if byName["open_user"].IsLocked || byName["open_user"].LockedUntil != nil {
+		t.Fatalf("expected open_user to have isLocked=false and lockedUntil=nil: %+v", byName["open_user"])
+	}
+
+	sessions, err := svc.ListTenantSessions(ctx)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("ListTenantSessions len=%d err=%v", len(sessions), err)
+	}
+	if sessions[0].UserID != 10 || sessions[0].Username != "locked_user" {
+		t.Fatalf("expected userId=10 username=locked_user, got %+v", sessions[0])
 	}
 }

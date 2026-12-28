@@ -19,6 +19,7 @@ import (
 	"github.com/finnapigo/finnapigo/internal/models"
 	"github.com/finnapigo/finnapigo/internal/repositories"
 	"github.com/finnapigo/finnapigo/internal/store"
+	"github.com/finnapigo/finnapigo/internal/tenant"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
@@ -441,9 +442,14 @@ func (s *TOTPService) disableAudited(ctx context.Context, userID uint, sudoToken
 		return fmt.Errorf("totp disable: delete recovery codes: %w", err)
 	}
 
-	// 3. Bump pwd_version to invalidate outstanding tokens
+	// 3. Bump pwd_version and evict cached version so outstanding access tokens fail immediately
 	if s.users != nil {
-		_ = s.users.BumpPwdVersion(ctx, userID)
+		if err := s.users.BumpPwdVersion(ctx, userID); err != nil {
+			return fmt.Errorf("totp disable: bump pwd version: %w", err)
+		}
+	}
+	if s.store != nil {
+		s.store.Delete(tenant.PasswordVersionKey(ctx, userID))
 	}
 
 	// 4. Audit event

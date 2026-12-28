@@ -37,10 +37,13 @@ paths:
       description: |
         Raw minimized JSON (no user response envelope). Caller is jakeai-service,
         authenticated by an independent rotating service credential and explicit
-        X-Service-Key-ID. TLS is required; forwarded headers cannot assert TLS.
+        X-Service-Key-ID. Direct TLS is required by default; when
+        IDENTITY_TRUST_PROXY_TLS=true behind a trusted TLS-terminating edge
+        proxy (such as Render), X-Forwarded-Proto: https is also accepted.
         User token must authorize jakeai-service and match tenant_id. No user
-        token issuance or OBO exchange is provided. Global service limit is 120
-        requests per second across replicas; outage fails closed. See identity-v1.md.
+        token issuance or OBO exchange is provided. Global service limit defaults
+        to 120 requests per second (configurable via IDENTITY_INTROSPECT_RPS)
+        across replicas; outage fails closed. See identity-v1.md.
       parameters:
         - in: header
           name: X-Service-Key-ID
@@ -1049,6 +1052,22 @@ paths:
       responses:
         '200':
           description: Paginated users list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items: { $ref: '#/components/schemas/UserProfile' }
+                          total: { type: integer }
+                          page: { type: integer }
+                          limit: { type: integer }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1127,6 +1146,16 @@ paths:
       responses:
         '200':
           description: Active sessions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/AdminSessionInfo' }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1144,7 +1173,9 @@ paths:
           schema: { type: string, enum: [csv, ndjson], default: csv }
       responses:
         '200':
-          description: Streamed audit log data
+          description: Streamed audit log data (capped at 10000 rows per call)
+        '400':
+          $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1352,6 +1383,17 @@ components:
         updatedAt: { type: string, format: date-time }
 
     # ---- payloads (services/dto.go) ----
+    RegisterProfile:
+      type: object
+      description: Neutral anti-enumeration registration response profile (omits database ID).
+      properties:
+        username: { type: string }
+        email: { type: string }
+        fullName: { type: string }
+        role: { type: string }
+        isActive: { type: boolean }
+        isEmailVerified: { type: boolean }
+        createdAt: { type: string, format: date-time }
     UserProfile:
       type: object
       properties:
@@ -1362,6 +1404,8 @@ components:
         role: { type: string }
         isActive: { type: boolean }
         isEmailVerified: { type: boolean }
+        isLocked: { type: boolean }
+        lockedUntil: { type: string, format: date-time, nullable: true }
         createdAt: { type: string, format: date-time }
     TokenPair:
       type: object
@@ -1386,6 +1430,13 @@ components:
         lastActiveAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
         isCurrent: { type: boolean }
+    AdminSessionInfo:
+      allOf:
+        - $ref: '#/components/schemas/SessionInfo'
+        - type: object
+          properties:
+            userId: { type: integer }
+            username: { type: string }
 
     # ---- typed envelopes ----
     RegisterResponse:
@@ -1396,7 +1447,7 @@ components:
             data:
               type: object
               properties:
-                profile: { $ref: '#/components/schemas/UserProfile' }
+                profile: { $ref: '#/components/schemas/RegisterProfile' }
     LoginResponse:
       allOf:
         - $ref: '#/components/schemas/Envelope'

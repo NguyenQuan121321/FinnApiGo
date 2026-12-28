@@ -106,3 +106,144 @@ func TestSharedIssuanceV1AndDurableLogout(t *testing.T) {
 		t.Fatal("missing authority issued credentials")
 	}
 }
+
+func TestRefresh_PurgeExpiredPreservesReuseDetection(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "default")
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetMaxOpenConns(1)
+	defer func() { _ = conn.Close() }()
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.Tenant{ID: "default", Slug: "default", Name: "Default", IsActive: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	users := repositories.NewUserRepository(db)
+	tokens := repositories.NewRefreshTokenRepository(db)
+	sessions := repositories.NewSessionRepository(db)
+	rbac := repositories.NewRBACRepository(db)
+	s := store.NewInMemoryStore(0)
+	defer s.Close()
+	key := sha256.Sum256([]byte("F1 reuse detection purge test key"))
+	m, err := jwt.NewConfiguredJWTManager(jwt.KeyConfig{Algorithm: "HS256", CurrentID: "fixture", CurrentSecret: base64.StdEncoding.EncodeToString(key[:])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &identity.Authority{DB: db, Store: s}
+	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
+	u := &models.User{Username: "reuser", Email: "reuser@example.invalid", Password: "hash", IsActive: true, IsEmailVerified: true}
+	if err := users.Create(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+
+	pair1, _, err := svc.IssuePasskeyTokenPair(ctx, u, "127.0.0.1", "browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims1, err := m.VerifyAccessV1(pair1.AccessToken, jwt.FinnAudience)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rotate rt1 -> rt2
+	pair2, err := svc.Refresh(ctx, pair1.RefreshToken, "127.0.0.1", "browser")
+	if err != nil {
+		t.Fatalf("first refresh failed: %v", err)
+	}
+
+	// PurgeExpired(now) must NOT delete the revoked-but-unexpired rt1 row.
+	if purged, err := tokens.PurgeExpired(ctx, time.Now()); err != nil || purged != 0 {
+		t.Fatalf("PurgeExpired(now) purged=%d err=%v, want 0", purged, err)
+	}
+
+	// Replay rt1 -> must return ErrInvalidToken and revoke the session family.
+	if _, err := svc.Refresh(ctx, pair1.RefreshToken, "127.0.0.1", "attacker"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("replayed rotated token got err=%v, want ErrInvalidToken", err)
+	}
+
+	sess, err := sessions.FindByID(ctx, claims1.SID)
+	if err != nil || sess == nil || !sess.Revoked {
+		t.Fatalf("expected session family revoked after reuse, got sess=%+v err=%v", sess, err)
+	}
+
+	// Active rotated rt2 must now also be rejected because the family is revoked.
+	if _, err := svc.Refresh(ctx, pair2.RefreshToken, "127.0.0.1", "browser"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("refresh with rt2 after family revocation got err=%v, want ErrInvalidToken", err)
+	}
+}
+
+func TestRegisterAndLogin_DefaultUserRoleGrantsJakePermissions(t *testing.T) {
+	ctx := tenant.WithTenant(context.Background(), "default")
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetMaxOpenConns(1)
+	defer func() { _ = conn.Close() }()
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.Tenant{ID: "default", Slug: "default", Name: "Default", IsActive: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	userPerms := []string{"chat:read", "chat:write", "rag:read", "rag:write", "byok:read", "finops:read", "agent:read", "agent:write", "agent:execute"}
+	allPerms := append(append([]string{}, userPerms...), "byok:write", "finops:write", "agent:approve", "ops:read", "users:read")
+	for _, name := range allPerms {
+		if err := db.Create(&models.Permission{Name: name}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rbac := repositories.NewRBACRepository(db)
+	if err := rbac.CreateRole(ctx, &models.Role{TenantID: "default", Name: models.RoleUser}, userPerms); err != nil {
+		t.Fatal(err)
+	}
+	users := repositories.NewUserRepository(db)
+	tokens := repositories.NewRefreshTokenRepository(db)
+	sessions := repositories.NewSessionRepository(db)
+	s := store.NewInMemoryStore(0)
+	defer s.Close()
+	key := sha256.Sum256([]byte("F1 default user role test key"))
+	m, err := jwt.NewConfiguredJWTManager(jwt.KeyConfig{Algorithm: "HS256", CurrentID: "fixture", CurrentSecret: base64.StdEncoding.EncodeToString(key[:])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &identity.Authority{DB: db, Store: s}
+	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour, VerifyTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
+
+	if _, err := svc.Register(ctx, RegisterInput{Username: "newbie", Email: "newbie@example.com", Password: "Password1", FullName: "New User"}); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	pair, _, _, err := svc.Login(ctx, LoginInput{Email: "newbie@example.com", Password: "Password1"}, "127.0.0.1", "browser")
+	if err != nil {
+		t.Fatalf("Login failed: %v", err)
+	}
+	claims, err := m.VerifyAccessV1(pair.AccessToken, jwt.JakeAudience)
+	if err != nil {
+		t.Fatalf("new user token must authorize %s: %v", jwt.JakeAudience, err)
+	}
+	gotPerms := make(map[string]bool, len(claims.Permissions))
+	for _, p := range claims.Permissions {
+		gotPerms[p] = true
+	}
+	for _, want := range userPerms {
+		if !gotPerms[want] {
+			t.Fatalf("missing default user permission %q in %v", want, claims.Permissions)
+		}
+	}
+	for _, forbidden := range []string{"byok:write", "finops:write", "agent:approve", "ops:read", "users:read"} {
+		if gotPerms[forbidden] {
+			t.Fatalf("new user must NOT receive privileged permission %q", forbidden)
+		}
+	}
+}

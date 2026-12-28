@@ -139,14 +139,24 @@ func (r *AuditRepository) FindAllPaginated(ctx context.Context, tenantID string,
 
 // StreamAll returns all audit records for a tenant ordered by time, used for CSV/NDJSON exports (P2.3).
 func (r *AuditRepository) StreamAll(ctx context.Context, tenantID string) ([]models.AuditLog, error) {
+	return r.StreamBounded(ctx, tenantID, 0)
+}
+
+// StreamBounded returns up to limit audit records for a tenant ordered
+// deterministically for CSV/NDJSON exports. A non-positive limit returns all rows.
+func (r *AuditRepository) StreamBounded(ctx context.Context, tenantID string, limit int) ([]models.AuditLog, error) {
 	var err error
 	tenantID, err = scopeTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	var entries []models.AuditLog
-	q := database.FromContext(ctx, r.db).Model(&models.AuditLog{})
-	q = q.Where("tenant_id = ?", tenantID)
-	err = q.Order("version ASC, sequence ASC, id ASC").Find(&entries).Error
+	q := database.FromContext(ctx, r.db).Model(&models.AuditLog{}).
+		Where("tenant_id = ?", tenantID).
+		Order("version ASC, sequence ASC, id ASC")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	err = q.Find(&entries).Error
 	return entries, err
 }

@@ -110,6 +110,8 @@ func (d DBConfig) DSN() string {
 type JWTConfig struct {
 	Algorithm, KeyID, PreviousKeyID, PreviousLastIssued                                  string
 	StateSecret, StateKeyID, StatePreviousSecret, StatePreviousKeyID, StatePreviousUntil string
+	IdentityTrustProxyTLS                                                                bool
+	IdentityIntrospectRPS                                                                int
 	Secret                                                                               string
 	// PreviousSecret (env JWT_SECRET_PREVIOUS) optionally holds the prior
 	// JWT secret during a rotation (K2): new tokens are signed with Secret,
@@ -321,24 +323,26 @@ func Load() (*Config, error) {
 			MigrateAuto:  l.envBool("MIGRATE_AUTO", false),
 		},
 		JWT: JWTConfig{
-			Algorithm:           l.env("JWT_ALGORITHM", "HS256"),
-			KeyID:               l.env("JWT_KEY_ID", ""),
-			PreviousKeyID:       l.env("JWT_PREVIOUS_KEY_ID", ""),
-			PreviousLastIssued:  l.env("JWT_PREVIOUS_LAST_ISSUED_AT", ""),
-			StateSecret:         l.env("IDENTITY_STATE_SECRET", ""),
-			StateKeyID:          l.env("IDENTITY_STATE_KEY_ID", ""),
-			StatePreviousSecret: l.env("IDENTITY_STATE_PREVIOUS_SECRET", ""),
-			StatePreviousKeyID:  l.env("IDENTITY_STATE_PREVIOUS_KEY_ID", ""),
-			StatePreviousUntil:  l.env("IDENTITY_STATE_PREVIOUS_UNTIL", ""),
-			Secret:              l.env("JWT_SECRET", ""),
-			PreviousSecret:      l.env("JWT_SECRET_PREVIOUS", ""),
-			Issuer:              l.env("JWT_ISSUER", "finnapigo"),
-			AccessTTL:           l.envDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
-			RefreshTTL:          l.envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
-			ResetTTL:            l.envDuration("RESET_TOKEN_TTL", 15*time.Minute),
-			VerifyTTL:           l.envDuration("EMAIL_VERIFY_TOKEN_TTL", 24*time.Hour),
-			MFAPendingTTL:       l.envDuration("MFA_PENDING_TOKEN_TTL", 5*time.Minute),
-			SudoTTL:             l.envDuration("SUDO_TOKEN_TTL", 15*time.Minute),
+			Algorithm:             l.env("JWT_ALGORITHM", "HS256"),
+			KeyID:                 l.env("JWT_KEY_ID", ""),
+			PreviousKeyID:         l.env("JWT_PREVIOUS_KEY_ID", ""),
+			PreviousLastIssued:    l.env("JWT_PREVIOUS_LAST_ISSUED_AT", ""),
+			StateSecret:           l.env("IDENTITY_STATE_SECRET", ""),
+			StateKeyID:            l.env("IDENTITY_STATE_KEY_ID", ""),
+			StatePreviousSecret:   l.env("IDENTITY_STATE_PREVIOUS_SECRET", ""),
+			StatePreviousKeyID:    l.env("IDENTITY_STATE_PREVIOUS_KEY_ID", ""),
+			StatePreviousUntil:    l.env("IDENTITY_STATE_PREVIOUS_UNTIL", ""),
+			IdentityTrustProxyTLS: l.envBool("IDENTITY_TRUST_PROXY_TLS", false),
+			IdentityIntrospectRPS: l.envInt("IDENTITY_INTROSPECT_RPS", 120),
+			Secret:                l.env("JWT_SECRET", ""),
+			PreviousSecret:        l.env("JWT_SECRET_PREVIOUS", ""),
+			Issuer:                l.env("JWT_ISSUER", "finnapigo"),
+			AccessTTL:             l.envDuration("ACCESS_TOKEN_TTL", 15*time.Minute),
+			RefreshTTL:            l.envDuration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
+			ResetTTL:              l.envDuration("RESET_TOKEN_TTL", 15*time.Minute),
+			VerifyTTL:             l.envDuration("EMAIL_VERIFY_TOKEN_TTL", 24*time.Hour),
+			MFAPendingTTL:         l.envDuration("MFA_PENDING_TOKEN_TTL", 5*time.Minute),
+			SudoTTL:               l.envDuration("SUDO_TOKEN_TTL", 15*time.Minute),
 		},
 		Auth: AuthConfig{
 			MaxLoginAttempts:     l.envInt("MAX_LOGIN_ATTEMPTS", 5),
@@ -447,6 +451,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.WebAuthn.RPID != "" && len(cfg.WebAuthn.RPOrigins) == 0 {
 		return nil, errors.New("config: WEBAUTHN_RP_ID set but WEBAUTHN_RP_ORIGINS is empty — passkey ceremonies would always fail")
+	}
+	if cfg.JWT.IdentityIntrospectRPS <= 0 {
+		return nil, fmt.Errorf("config: IDENTITY_INTROSPECT_RPS=%d must be greater than 0", cfg.JWT.IdentityIntrospectRPS)
 	}
 	if err := errors.Join(l.errs...); err != nil {
 		return nil, err

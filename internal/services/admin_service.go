@@ -53,6 +53,18 @@ func NewAdminService(users AdminUserRepo, sessions AdminSessionRepo, tokens Refr
 	}
 }
 
+// DefaultMaxAuditExportRows caps the number of audit rows returned by a single
+// export request to bound memory usage.
+const DefaultMaxAuditExportRows = 10000
+
+type adminUserBatchFinder interface {
+	FindUsernamesByIDs(ctx context.Context, ids []uint) (map[uint]string, error)
+}
+
+type adminAuditBoundedStreamer interface {
+	StreamBounded(ctx context.Context, tenantID string, limit int) ([]models.AuditLog, error)
+}
+
 // ListUsers returns paginated users in the tenant.
 func (s *AdminService) ListUsers(ctx context.Context, page, limit int, search string) ([]UserProfile, int64, error) {
 	tid := tenant.FromContext(ctx)
@@ -62,16 +74,8 @@ func (s *AdminService) ListUsers(ctx context.Context, page, limit int, search st
 	}
 
 	profiles := make([]UserProfile, len(users))
-	for i, u := range users {
-		profiles[i] = UserProfile{
-			ID:              u.ID,
-			Username:        u.Username,
-			Email:           u.Email,
-			FullName:        u.FullName,
-			Role:            u.Role,
-			IsActive:        u.IsActive,
-			IsEmailVerified: u.IsEmailVerified,
-		}
+	for i := range users {
+		profiles[i] = FromUser(&users[i])
 	}
 	return profiles, total, nil
 }
@@ -184,8 +188,8 @@ func (s *AdminService) forceLogoutAudited(ctx context.Context, adminID, targetUs
 	return nil
 }
 
-// ListTenantSessions lists all active sessions in the tenant.
-func (s *AdminService) ListTenantSessions(ctx context.Context) ([]SessionInfo, error) {
+// ListTenantSessions lists all active sessions in the tenant with owning user metadata.
+func (s *AdminService) ListTenantSessions(ctx context.Context) ([]AdminSessionInfo, error) {
 	if s.sessions == nil {
 		return nil, nil
 	}
@@ -195,35 +199,81 @@ func (s *AdminService) ListTenantSessions(ctx context.Context) ([]SessionInfo, e
 		return nil, err
 	}
 
-	out := make([]SessionInfo, len(rows))
+	usernames := make(map[uint]string)
+	if s.users != nil && len(rows) > 0 {
+		seen := make(map[uint]struct{}, len(rows))
+		ids := make([]uint, 0, len(rows))
+		for _, r := range rows {
+			if _, ok := seen[r.UserID]; !ok {
+				seen[r.UserID] = struct{}{}
+				ids = append(ids, r.UserID)
+			}
+		}
+		if batch, ok := s.users.(adminUserBatchFinder); ok {
+			resolved, err := batch.FindUsernamesByIDs(ctx, ids)
+			if err != nil {
+				return nil, err
+			}
+			usernames = resolved
+		} else {
+			for _, id := range ids {
+				u, err := s.users.FindByID(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				if u != nil && u.TenantID == tid {
+					usernames[id] = u.Username
+				}
+			}
+		}
+	}
+
+	out := make([]AdminSessionInfo, len(rows))
 	for i, r := range rows {
-		out[i] = SessionInfo{
-			ID:               r.ID,
-			IPAddress:        r.IPAddress,
-			UserAgent:        r.UserAgent,
-			DeviceName:       r.DeviceName,
-			LocationEstimate: r.LocationEstimate,
-			LastActiveAt:     r.LastActiveAt,
-			ExpiresAt:        r.ExpiresAt,
-			CreatedAt:        r.CreatedAt,
-			IsCurrent:        false,
+		out[i] = AdminSessionInfo{
+			SessionInfo: SessionInfo{
+				ID:               r.ID,
+				IPAddress:        r.IPAddress,
+				UserAgent:        r.UserAgent,
+				DeviceName:       r.DeviceName,
+				LocationEstimate: r.LocationEstimate,
+				LastActiveAt:     r.LastActiveAt,
+				ExpiresAt:        r.ExpiresAt,
+				CreatedAt:        r.CreatedAt,
+				IsCurrent:        false,
+			},
+			UserID:   r.UserID,
+			Username: usernames[r.UserID],
 		}
 	}
 	return out, nil
 }
 
-// ExportAuditLogs streams all audit entries for the tenant in CSV or NDJSON format.
+// ExportAuditLogs exports up to DefaultMaxAuditExportRows audit entries for the
+// tenant in CSV or NDJSON format.
 func (s *AdminService) ExportAuditLogs(ctx context.Context, format string) ([]byte, string, error) {
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format != "csv" && format != "ndjson" {
+		return nil, "", ErrInvalidInput
+	}
 	if s.audits == nil {
 		return nil, "", nil
 	}
 	tid := tenant.FromContext(ctx)
-	entries, err := s.audits.StreamAll(ctx, tid)
+	var entries []models.AuditLog
+	var err error
+	if bounded, ok := s.audits.(adminAuditBoundedStreamer); ok {
+		entries, err = bounded.StreamBounded(ctx, tid, DefaultMaxAuditExportRows)
+	} else {
+		entries, err = s.audits.StreamAll(ctx, tid)
+		if err == nil && len(entries) > DefaultMaxAuditExportRows {
+			entries = entries[:DefaultMaxAuditExportRows]
+		}
+	}
 	if err != nil {
 		return nil, "", err
 	}
 
-	format = strings.ToLower(strings.TrimSpace(format))
 	if format == "ndjson" {
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)
@@ -235,7 +285,6 @@ func (s *AdminService) ExportAuditLogs(ctx context.Context, format string) ([]by
 		return buf.Bytes(), "application/x-ndjson", nil
 	}
 
-	// Default to CSV
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
 	_ = w.Write([]string{"id", "tenant_id", "user_id", "email", "event", "ip_address", "success", "detail", "prev_hash", "record_hash", "created_at"})

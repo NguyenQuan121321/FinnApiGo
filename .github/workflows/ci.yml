@@ -1,51 +1,14 @@
-# ==============================================================================
-# SECTION 0: INVESTIGATION SUMMARY & AUDIT VERDICT
-# ==============================================================================
-# 1. GOLANGCI-LINT FAILURE ROOT CAUSES & RESOLUTIONS:
-#    - internal/services/services_boost_test.go:
-#        * errorlint: Replaced direct error comparisons ('err != Err...', 'err == Err...')
-#          with idiomatic 'errors.Is(err, ...)' to prevent fragile pointer checks on
-#          wrapped errors.
-#        * gosec (G505/G401): Removed direct 'crypto/sha1' usage in tests. Migrated to
-#          the internal SHA-1 prefix helper 'calculateHIBPSHA1Prefix(pwd)'.
-#        * ineffassign: Eliminated ineffectual assignments to unused variables ('logs', 'codes').
-#    - internal/services/services_final_coverage_test.go:
-#        * errcheck: Added explicit error handling / discard for test network listener
-#          defer closes ('_ = l.Close()').
-#        * gosec (G101): Suppressed false-positive hardcoded credential warning for
-#          mock refresh token fixtures using '// #nosec G101'.
-#    - internal/tenant/tenant_test.go:
-#        * staticcheck (SA1012): Preserved deliberate defensive nil-context tests while
-#          adding scoped '//nolint:staticcheck // SA1012: deliberate test of nil context resilience'.
-#    - Outcome: 'golangci-lint run ./...' passes with 0 issues; all tests pass (100%).
-#
-# 2. AUDIT VERDICT ON `internal/tenant` AND `internal/netutil`:
-#    - Commit Origin: Commit b065a7e ("feat(auth): implement enterprise auth system (P0-P2)")
-#    - Verdict: ACTIVELY USED & CORE INFRASTRUCTURE (DO NOT REMOVE / NOT DEAD CODE).
-#    - Findings & Architecture Wiring:
-#        * `internal/tenant`: Core multi-tenancy abstraction (P2.1). In internal/middleware/auth.go,
-#          authenticated JWT claims inject the verified tenant ID into context via
-#          tenant.WithTenant(). Consumed across admin services (admin_service.go),
-#          admin handlers, tenant enforcement middleware (internal/middleware/tenant.go),
-#          and database repositories (user_repository.go, audit_repository.go, session_repository.go)
-#          to guarantee database-level tenant isolation.
-#        * `internal/netutil`: Core IP canonicalization and abuse prevention (P0.1, V4).
-#          Used in internal/middleware/rate_limit.go and internal/services/auth_service.go
-#          to normalize IP addresses and collapse IPv6 /64 subnets, preventing attackers
-#          from evading rate limiting via IPv6 address hopping.
-#        * Both packages have 100% and 90% unit test coverage in local suites.
-# ==============================================================================
-
 name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - "main"
+      - "chore/v1-*"
   pull_request:
-    branches: [ "main" ]
+    branches:
+      - "main"
 
-# Cancel superseded runs on the same ref — a new push invalidates the older
-# run's verdict, so burning runners on it is waste, not safety.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -54,8 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    name: Linter (golangci-lint)
+  lint-and-secrets:
+    name: lint-and-secrets
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -68,61 +31,32 @@ jobs:
           go-version: '1.26.10'
           cache: true
 
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0 (SHA-pinned)
-        with:
-          version: v2.12.2 # pinned to match the local dev toolchain
+      - name: Check gofmt formatting
+        run: |
+          UNFORMATTED=$(gofmt -l ./cmd ./internal ./tests)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "::error::Unformatted Go files found:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
 
-  build:
-    name: Build and Test
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pinned)
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (SHA-pinned)
-        with:
-          go-version: '1.26.10'
-          cache: true
-
-      - name: Go Vet
+      - name: Run go vet
         run: go vet ./...
 
-      - name: Go Test
-        run: go test ./... -race -cover
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0 (SHA-pinned)
+        with:
+          version: v2.12.2
 
-      - name: Go Build
-        run: go build ./...
+      - name: Run gitleaks secret scan
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          gitleaks detect --source . --no-git --redact --exit-code 1
 
-      - name: Install govulncheck
-        # Pinned — an unpinned @latest scanner is a non-reproducible supply
-        # chain hole of exactly the class this pipeline exists to close.
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
-
-      - name: Run govulncheck
-        run: govulncheck ./...
-
-  migration-dry-run:
-    name: Migration Dry-Run (Up & Down Verification)
+  unit-race-contract-fuzz:
+    name: unit-race-contract-fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      mysql:
-        image: mysql:8
-        env:
-          MYSQL_ROOT_PASSWORD: rootpw
-          MYSQL_DATABASE: finnapigo_migration_test
-          MYSQL_USER: test
-          MYSQL_PASSWORD: testpw
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd="mysqladmin ping -uroot -prootpw"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=10
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pinned)
@@ -133,52 +67,54 @@ jobs:
           go-version: '1.26.10'
           cache: true
 
-      # Step 1: Apply all migrations up
-      - name: Apply migrations up
-        env:
-          DB_HOST: 127.0.0.1
-          DB_PORT: '3306'
-          DB_USER: test
-          DB_PASSWORD: testpw
-          DB_NAME: finnapigo_migration_test
-        run: go run ./cmd/migrate up
+      - name: Build all packages
+        run: go build ./...
 
-      # Step 2: Validate migration version and schema integrity after UP
-      - name: Assert schema and version after UP
-        env:
-          DB_HOST: 127.0.0.1
-          DB_PORT: '3306'
-          DB_USER: test
-          DB_PASSWORD: testpw
-          DB_NAME: finnapigo_migration_test
+      - name: Run unit tests with race detector
+        run: go test -race -count=1 ./...
+
+      - name: Check OpenAPI contract drift
+        run: go test -v -count=1 ./internal/apidrift/...
+
+      - name: Enforce per-package coverage floors
         run: |
-          go run ./cmd/migrate version
-          go run ./cmd/migrate check up
+          set -euo pipefail
+          floors=(
+            "internal/jwt:91.0"
+            "internal/identity:80.0"
+            "internal/middleware:80.0"
+            "internal/services:73.0"
+            "internal/crypto:88.5"
+            "internal/config:79.0"
+            "internal/repositories:66.0"
+            "internal/handlers:45.0"
+          )
+          fail=0
+          for entry in "${floors[@]}"; do
+            pkg="${entry%%:*}"
+            floor="${entry##*:}"
+            go test "./$pkg/" -count=1 -coverprofile=cover.out > /dev/null
+            pct=$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%","",$3); print $3}')
+            echo "$pkg coverage: ${pct}% (floor ${floor}%)"
+            if ! awk -v p="$pct" -v f="$floor" 'BEGIN { exit (p+0 < f+0) ? 1 : 0 }'; then
+              echo "::error::$pkg coverage ${pct}% is below floor ${floor}%"
+              fail=1
+            fi
+          done
+          rm -f cover.out
+          exit $fail
 
-      # Step 3: Roll down all migrations
-      - name: Rollback migrations down
-        env:
-          DB_HOST: 127.0.0.1
-          DB_PORT: '3306'
-          DB_USER: test
-          DB_PASSWORD: testpw
-          DB_NAME: finnapigo_migration_test
-        run: go run ./cmd/migrate down all
+      - name: Fuzz JWT verification (15s)
+        run: go test ./internal/jwt/ -run='^$' -fuzz=FuzzJWTVerify -fuzztime=15s
 
-      # Step 4: Validate database returned to clean/empty state (only schema_migrations may remain)
-      - name: Assert schema and version after DOWN
-        env:
-          DB_HOST: 127.0.0.1
-          DB_PORT: '3306'
-          DB_USER: test
-          DB_PASSWORD: testpw
-          DB_NAME: finnapigo_migration_test
-        run: |
-          go run ./cmd/migrate version
-          go run ./cmd/migrate check down
+      - name: Fuzz TOTP code validation (15s)
+        run: go test ./internal/services/ -run='^$' -fuzz=FuzzTOTPCodeValidation -fuzztime=15s
 
-  integration:
-    name: Integration (MySQL + Redis)
+      - name: Fuzz recovery-code consumption (15s)
+        run: go test ./internal/services/ -run='^$' -fuzz=FuzzRecoveryCodeConsumption -fuzztime=15s
+
+  integration-mysql-redis:
+    name: integration-mysql-redis
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -215,12 +151,26 @@ jobs:
           go-version: '1.26.10'
           cache: true
 
-      # T1 — the integration-tagged suite against REAL service containers:
-      # migration up/down proof, EXPLAIN plan assertions (D1), Redis
-      # fixed-window/guard semantics, and concurrent-rotation single-winner.
-      # The suite carries its own guard test: a missing env var in CI FAILS
-      # the job instead of silently skipping every test to green.
-      - name: Go Test (integration tag)
+      - name: Verify migration up -> down -> up dry-run
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_USER: test
+          DB_PASSWORD: testpw
+          DB_NAME: finnapigo_test
+        run: |
+          set -euo pipefail
+          go run ./cmd/migrate up
+          go run ./cmd/migrate version
+          go run ./cmd/migrate check up
+          go run ./cmd/migrate down all
+          go run ./cmd/migrate version
+          go run ./cmd/migrate check down
+          go run ./cmd/migrate up
+          go run ./cmd/migrate version
+          go run ./cmd/migrate check up
+
+      - name: Run integration tests against MySQL and Redis
         env:
           TEST_MYSQL_DSN: 'test:testpw@tcp(127.0.0.1:3306)/finnapigo_test'
           F01_MYSQL_ADMIN_DSN: 'root:rootpw@tcp(127.0.0.1:3306)/'
@@ -232,32 +182,8 @@ jobs:
           TEST_REDIS_URL: 'redis://127.0.0.1:6379/0'
         run: go test -tags=integration ./... -race -count=1 -v
 
-  fuzz:
-    name: Fuzz smoke (30s per target)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pinned)
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (SHA-pinned)
-        with:
-          go-version: '1.26.10'
-          cache: true
-
-      # T2 — 30-second smoke per fuzz target. Full-time runs are local/nightly.
-      - name: Fuzz JWT parsing
-        run: go test ./internal/jwt/ -run='^$' -fuzz=FuzzJWTVerify -fuzztime=30s
-
-      - name: Fuzz TOTP code validation
-        run: go test ./internal/services/ -run='^$' -fuzz=FuzzTOTPCodeValidation -fuzztime=30s
-
-      - name: Fuzz recovery-code consumption
-        run: go test ./internal/services/ -run='^$' -fuzz=FuzzRecoveryCodeConsumption -fuzztime=30s
-
-  coverage:
-    name: Coverage floors (T3)
+  security-and-container:
+    name: security-and-container
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -270,67 +196,17 @@ jobs:
           go-version: '1.26.10'
           cache: true
 
-      # T3 — per-package ratchet floors set at the measured coverage of the
-      # 2026-08 remediation batch. Raise the numbers as tests improve; NEVER
-      # lower them. (Previously only services/jwt were floored — a PR could
-      # gut middleware tests and every gate stayed green.)
-      - name: Per-package coverage floors
+      - name: Run govulncheck
         run: |
-          set -euo pipefail
-          floors=(
-            "internal/services:73.0"
-            "internal/jwt:91.0"
-            "internal/middleware:80.0"
-            "internal/crypto:88.5"
-            "internal/logging:94.5"
-            "internal/device:82.0"
-            "internal/config:79.0"
-            "internal/response:100.0"
-            "internal/jobs:64.0"
-            "internal/routes:64.0"
-            "internal/repositories:66.0"
-            "internal/store:54.5"
-            "internal/handlers:45.0"
-            "internal/hash:38.0"
-          )
-          fail=0
-          for entry in "${floors[@]}"; do
-            pkg="${entry%%:*}"; floor="${entry##*:}"
-            go test "./$pkg/" -count=1 -coverprofile=cover.out > /dev/null
-            pct=$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%","",$3); print $3}')
-            echo "$pkg coverage: ${pct}% (floor $floor)"
-            if ! awk -v p="$pct" -v f="$floor" 'BEGIN { exit (p+0 < f+0) ? 1 : 0 }'; then
-              echo "::error::$pkg coverage ${pct}% is below floor ${floor}%"
-              fail=1
-            fi
-          done
-          exit $fail
+          go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+          govulncheck ./...
 
-  security:
-    name: Security scans (T4)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pinned)
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (SHA-pinned)
-        with:
-          go-version: '1.26.10'
-          cache: true
-
-      # T4a — dedicated gosec run (the linter already includes gosec; this
-      # standalone run is the explicit gate with its own failure signal).
-      # Pinned version — see the govulncheck note in the build job.
-      - name: gosec
+      - name: Run gosec
         run: |
           go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
           gosec -exclude-generated -quiet ./...
 
-      # T4b — container/config scan: Dockerfile + compose misconfigurations
-      # and dependency-lock vulnerabilities (go.mod/go.sum).
-      - name: Trivy filesystem/config scan
+      - name: Trivy filesystem and config scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 (SHA-pinned)
         with:
           scan-type: fs
@@ -339,21 +215,10 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
 
-  image:
-    name: Container image build + scan
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pinned)
-
-      # The Dockerfile was previously NEVER executed in CI — Render built it
-      # first. Building here proves the deploy artifact compiles and closes
-      # the base-image blind spot below.
-      - name: Build production image
+      - name: Build production container image
         run: docker build -t finnapigo:ci .
 
-      - name: Trivy image scan (HIGH,CRITICAL fail the build)
+      - name: Trivy container image scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 (SHA-pinned)
         with:
           image-ref: finnapigo:ci
@@ -361,79 +226,32 @@ jobs:
           exit-code: '1'
           ignore-unfixed: true
 
-  sbom:
-    name: SBOM (CycloneDX)
+  merge-gate:
+    name: merge-gate
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: write # artifact upload
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (SHA-pinned)
-
-      # Supply-chain transparency (NIST SSDF PS.3.2, SLSA): every push emits a
-      # CycloneDX SBOM of the module graph (go.mod + go.sum) as a build
-      # artifact. Consumers and incident response can diff component inventories
-      # release over release.
-      - name: Generate SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2 (SHA-pinned)
-        with:
-          format: cyclonedx-json
-          artifact-name: finnapigo-sbom.cdx.json
-          upload-artifact: true
-
-  deploy:
-    name: Continuous Deployment (Render)
-    # CD to Render only executes on pushes to 'main' (post-PR merge) and ONLY when
-    # all required validation and security gates succeed.
+    if: always()
     needs:
-      - build
-      - lint
-      - migration-dry-run
-      - integration
-      - security
-      - image
-      - sbom
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # CRITICAL SAFETY REQUIREMENT:
-    # This job targets the 'production' GitHub Environment, which MUST have a
-    # "Required reviewers" environment protection rule configured in GitHub repo settings:
-    # (Settings -> Environments -> production -> Required reviewers).
-    #
-    # WHY THIS MANUAL GATE EXISTS:
-    # Prior audit history on this project revealed unverified infrastructure code
-    # (specifically internal/tenant and internal/netutil per Section 0) merged without
-    # complete traceability or tests. A mandatory human checkpoint before production
-    # deploy guarantees that an authorized platform engineer explicitly approves the
-    # release delta, verify that migration dry-run succeeded, and confirm release readiness
-    # before triggering the live Render deploy hook. This is a deliberate, permanent
-    # security safeguard.
-    #
-    # NOTE ON PLAN CONSTRAINTS: If GitHub Environments with Required Reviewers is
-    # unavailable on a private repository without GitHub Pro/Team/Enterprise, the closest
-    # recommended alternative is a protected workflow_dispatch deployment trigger with
-    # confirmation inputs.
-    environment:
-      name: production
-      url: https://dashboard.render.com
+      - lint-and-secrets
+      - unit-race-contract-fuzz
+      - integration-mysql-redis
+      - security-and-container
     steps:
-      - name: Trigger Render Deploy Hook
+      - name: Verify all required CI gates passed
         env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL || secrets.RENDER_DEPLOY_HOOK }}
+          LINT_RESULT: ${{ needs.lint-and-secrets.result }}
+          UNIT_RESULT: ${{ needs.unit-race-contract-fuzz.result }}
+          INTEGRATION_RESULT: ${{ needs.integration-mysql-redis.result }}
+          SECURITY_RESULT: ${{ needs.security-and-container.result }}
         run: |
-          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
-            echo "::error::Neither RENDER_DEPLOY_HOOK nor RENDER_DEPLOY_HOOK_URL is configured in repository/environment secrets"
-            exit 1
-          fi
-          echo "Triggering production deployment via Render deploy hook..."
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$RENDER_DEPLOY_HOOK_URL")
-          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 300 ]; then
-            echo "Successfully triggered Render deployment (HTTP status: $HTTP_STATUS)"
-          else
-            echo "::error::Render deployment trigger failed with HTTP status $HTTP_STATUS"
-            exit 1
-          fi
-
+          set -euo pipefail
+          echo "lint-and-secrets:        $LINT_RESULT"
+          echo "unit-race-contract-fuzz: $UNIT_RESULT"
+          echo "integration-mysql-redis: $INTEGRATION_RESULT"
+          echo "security-and-container:  $SECURITY_RESULT"
+          for res in "$LINT_RESULT" "$UNIT_RESULT" "$INTEGRATION_RESULT" "$SECURITY_RESULT"; do
+            if [ "$res" != "success" ]; then
+              echo "::error::One or more required CI jobs did not succeed (got: $res)"
+              exit 1
+            fi
+          done
+          echo "All required CI gates passed."

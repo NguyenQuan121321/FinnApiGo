@@ -90,6 +90,12 @@ type PermissionSource interface {
 	GetUserPermissions(ctx context.Context, userID uint) ([]string, error)
 }
 
+// DefaultRoleAssigner optionally assigns a tenant-scoped role by name to newly
+// registered accounts without elevating privileges.
+type DefaultRoleAssigner interface {
+	AssignRoleByName(ctx context.Context, userID uint, roleName string) error
+}
+
 func WithAccessState(check func(context.Context, *jwt.Claims) error) AuthServiceOption {
 	return func(s *AuthService) { s.accessState = check }
 }
@@ -349,12 +355,12 @@ func (s *AuthService) registerAudited(ctx context.Context, in RegisterInput) (Us
 	if existing, err := s.users.FindByEmail(ctx, in.Email); err != nil {
 		return UserProfile{}, fmt.Errorf("register: find email: %w", err)
 	} else if existing != nil {
-		return s.handleDuplicateRegistration(ctx, existing.Email, in.IP, in.Username)
+		return s.handleDuplicateRegistration(ctx, existing.Email, in.Email, in.Username, in.FullName, in.IP)
 	}
 	if existing, err := s.users.FindByUsername(ctx, in.Username); err != nil {
 		return UserProfile{}, fmt.Errorf("register: find username: %w", err)
 	} else if existing != nil {
-		return s.handleDuplicateRegistration(ctx, existing.Email, in.IP, in.Username)
+		return s.handleDuplicateRegistration(ctx, existing.Email, in.Email, in.Username, in.FullName, in.IP)
 	}
 
 	hashed, err := s.hashPassword(in.Password)
@@ -375,9 +381,19 @@ func (s *AuthService) registerAudited(ctx context.Context, in RegisterInput) (Us
 	// deliver the neutral anti-enumeration response rather than failing with 500.
 	if err := s.users.Create(ctx, user); err != nil {
 		if isMySQLDup(err) {
-			return s.handleDuplicateRegistration(ctx, in.Email, in.IP, in.Username)
+			ownerEmail := in.Email
+			if existing, ferr := s.users.FindByUsername(ctx, in.Username); ferr == nil && existing != nil {
+				ownerEmail = existing.Email
+			}
+			return s.handleDuplicateRegistration(ctx, ownerEmail, in.Email, in.Username, in.FullName, in.IP)
 		}
 		return UserProfile{}, err
+	}
+
+	if assigner, ok := s.permissions.(DefaultRoleAssigner); ok {
+		if err := assigner.AssignRoleByName(ctx, user.ID, models.RoleUser); err != nil {
+			return UserProfile{}, fmt.Errorf("register: assign default role: %w", err)
+		}
 	}
 
 	s.audits.Record(ctx, &models.AuditLog{UserID: &user.ID, Event: "registered", Success: true})
@@ -410,14 +426,15 @@ func (s *AuthService) registerAudited(ctx context.Context, in RegisterInput) (Us
 
 // handleDuplicateRegistration logs the attempt, fires a throttled notification
 // email to the existing account owner, and returns a neutral UserProfile (201)
-// so attackers cannot probe for registered emails/usernames (P0.1 anti-enumeration).
-func (s *AuthService) handleDuplicateRegistration(ctx context.Context, ownerEmail, ip, attemptedUsername string) (UserProfile, error) {
+// populated strictly from caller-submitted fields so attackers cannot learn
+// another user's private email or probe for registered accounts (P0.1).
+func (s *AuthService) handleDuplicateRegistration(ctx context.Context, ownerEmail, submittedEmail, submittedUsername, submittedFullName, ip string) (UserProfile, error) {
 	s.audits.Record(ctx, &models.AuditLog{
 		Event:     models.AuditEventRegisterDuplicate,
 		Email:     ownerEmail,
 		IPAddress: ip,
 		Success:   false,
-		Detail:    fmt.Sprintf("attempted registration with existing email or username (attempted username: %s)", attemptedUsername),
+		Detail:    fmt.Sprintf("attempted registration with existing email or username (attempted username: %s)", submittedUsername),
 	})
 	// Layered throttling: reuse verify-resend global, per-IP, and per-email caps
 	// so duplicate registration attempts cannot be weaponized into an email-bombing oracle.
@@ -433,10 +450,11 @@ func (s *AuthService) handleDuplicateRegistration(ctx context.Context, ownerEmai
 			}
 		}()
 	}
-	// Return neutral synthetic profile (HTTP 201 Created)
+	// Return neutral synthetic profile (HTTP 201 Created) using only caller-submitted data.
 	return UserProfile{
-		Username:        attemptedUsername,
-		Email:           ownerEmail,
+		Username:        submittedUsername,
+		Email:           submittedEmail,
+		FullName:        submittedFullName,
 		Role:            models.RoleUser,
 		IsActive:        true,
 		IsEmailVerified: false,

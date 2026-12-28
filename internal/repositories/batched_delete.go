@@ -12,10 +12,10 @@ var purgeBatchSize = 1000
 // batchedDelete deletes rows of the given model matching cond in
 // LIMIT-batched statements until exhausted, returning the total removed.
 // db must be a clean session (WithContext'd); each iteration chains from it.
-func batchedDelete(db *gorm.DB, model any, cond string, arg any) (int64, error) {
+func batchedDelete(db *gorm.DB, model any, cond string, args ...any) (int64, error) {
 	var total int64
 	for {
-		res := db.Where(cond, arg).Limit(purgeBatchSize).Delete(model)
+		res := db.Where(cond, args...).Limit(purgeBatchSize).Delete(model)
 		if res.Error != nil {
 			return total, res.Error
 		}

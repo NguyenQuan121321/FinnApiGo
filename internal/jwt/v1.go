@@ -24,6 +24,33 @@ const (
 	KeyDrain     = MaxAccessTTL + MaxSkew
 )
 
+// JakePermissions is the canonical set of permissions recognized by JakeAI.
+// An access JWT receives the "jakeai-service" audience whenever perms contains
+// at least one exact entry from this list.
+var JakePermissions = []string{
+	"chat:read",
+	"chat:write",
+	"rag:read",
+	"rag:write",
+	"byok:read",
+	"byok:write",
+	"finops:read",
+	"finops:write",
+	"agent:read",
+	"agent:write",
+	"agent:execute",
+	"agent:approve",
+	"ops:read",
+}
+
+var jakePermissionSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(JakePermissions))
+	for _, p := range JakePermissions {
+		m[p] = struct{}{}
+	}
+	return m
+}()
+
 // KeyConfig is deployment policy, never populated from token headers.
 type KeyConfig struct {
 	Algorithm, CurrentID, CurrentSecret, PreviousID, PreviousSecret string
@@ -100,7 +127,7 @@ func (m *JWTManager) IssueAccessV1(userID uint, role, email string, ttl time.Dur
 	c.Permissions = append([]string{}, perms...)
 	c.Audience = jwtlib.ClaimStrings{FinnAudience}
 	for _, p := range perms {
-		if p == "chat:read" || p == "chat:write" {
+		if _, ok := jakePermissionSet[p]; ok {
 			c.Audience = jwtlib.ClaimStrings{FinnAudience, JakeAudience}
 			break
 		}

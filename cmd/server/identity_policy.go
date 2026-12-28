@@ -18,6 +18,9 @@ func identityPolicy(c *config.Config) (*jwt.JWTManager, identity.ServiceKeys, er
 	if c.JWT.Issuer != jwt.Issuer || c.JWT.AccessTTL <= 0 || c.JWT.AccessTTL > jwt.MaxAccessTTL {
 		return nil, k, fmt.Errorf("identity issuer or access lifetime invalid")
 	}
+	if c.JWT.IdentityIntrospectRPS <= 0 {
+		return nil, k, fmt.Errorf("identity introspect RPS must be greater than 0")
+	}
 	if c.Server.GinMode == "release" && c.Redis.URL == "" {
 		return nil, k, fmt.Errorf("shared Redis identity state required in release mode")
 	}

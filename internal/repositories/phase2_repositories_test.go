@@ -327,4 +327,68 @@ func TestAuditRepository_VerifyChainAndStreaming(t *testing.T) {
 	if err != nil || len(streamItems) != 2 {
 		t.Fatalf("StreamAll failed: len=%d, err=%v", len(streamItems), err)
 	}
+
+	// 4. StreamBounded
+	boundedItems, err := repo.StreamBounded(ctx, "tenant-audit", 1)
+	if err != nil || len(boundedItems) != 1 {
+		t.Fatalf("StreamBounded(1) failed: len=%d, err=%v", len(boundedItems), err)
+	}
+}
+
+func TestRBACRepository_AssignRoleByName(t *testing.T) {
+	ctxA := tenant.WithTenant(context.Background(), "tenant-a")
+	ctxB := tenant.WithTenant(context.Background(), "tenant-b")
+	db := testPhase2DB(t)
+	repo := NewRBACRepository(db)
+
+	userA := &models.User{TenantID: "tenant-a", Username: "alice", Email: "alice@a.local", Password: "hash", IsActive: true}
+	if err := db.Create(userA).Error; err != nil {
+		t.Fatal(err)
+	}
+	roleA := &models.Role{TenantID: "tenant-a", Name: "user"}
+	if err := repo.CreateRole(ctxA, roleA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Assign matching role in same tenant (idempotent).
+	if err := repo.AssignRoleByName(ctxA, userA.ID, "user"); err != nil {
+		t.Fatalf("AssignRoleByName failed: %v", err)
+	}
+	if err := repo.AssignRoleByName(ctxA, userA.ID, "user"); err != nil {
+		t.Fatalf("AssignRoleByName duplicate call failed: %v", err)
+	}
+	// Missing role name is a safe no-op.
+	if err := repo.AssignRoleByName(ctxA, userA.ID, "nonexistent"); err != nil {
+		t.Fatalf("AssignRoleByName missing role failed: %v", err)
+	}
+	// Foreign tenant owner is rejected.
+	if err := repo.AssignRoleByName(ctxB, userA.ID, "user"); err == nil {
+		t.Fatal("expected error for cross-tenant AssignRoleByName")
+	}
+}
+
+func TestUserRepository_FindUsernamesByIDs(t *testing.T) {
+	ctxA := tenant.WithTenant(context.Background(), "tenant-a")
+	db := testPhase2DB(t)
+	repo := NewUserRepository(db)
+
+	u1 := &models.User{TenantID: "tenant-a", Username: "alice", Email: "alice@a.local", Password: "hash"}
+	u2 := &models.User{TenantID: "tenant-b", Username: "bob", Email: "bob@b.local", Password: "hash"}
+	if err := db.Create(u1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(u2).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.FindUsernamesByIDs(ctxA, []uint{u1.ID, u2.ID})
+	if err != nil {
+		t.Fatalf("FindUsernamesByIDs failed: %v", err)
+	}
+	if got[u1.ID] != "alice" {
+		t.Fatalf("expected alice for %d, got %q", u1.ID, got[u1.ID])
+	}
+	if _, leaked := got[u2.ID]; leaked {
+		t.Fatalf("foreign tenant username leaked: %+v", got)
+	}
 }

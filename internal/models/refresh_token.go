@@ -15,8 +15,8 @@ type RefreshToken struct {
 	TokenHash string `gorm:"size:64;uniqueIndex;not null" json:"-"` // sha256 hex = 64 chars
 	// ExpiresAt/Revoked carry the indexes backing the batched purge job's
 	// split predicates (P1) — no table scan over live sessions.
-	ExpiresAt time.Time `gorm:"not null;index" json:"expiresAt"`
-	Revoked   bool      `gorm:"not null;default:false;index" json:"revoked"`
+	ExpiresAt time.Time `gorm:"not null;index;index:idx_refresh_tokens_revoked_expires,priority:2" json:"expiresAt"`
+	Revoked   bool      `gorm:"not null;default:false;index;index:idx_refresh_tokens_revoked_expires,priority:1" json:"revoked"`
 
 	// ---- Device/IP metadata for session management (§4) ----
 	// Nullable so existing rows are unaffected by the migration.

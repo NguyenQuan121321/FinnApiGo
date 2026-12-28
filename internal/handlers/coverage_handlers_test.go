@@ -582,8 +582,8 @@ func (m mockAdminServiceForHandlers) UnlockUser(context.Context, uint, uint, str
 func (m mockAdminServiceForHandlers) ForceLogout(context.Context, uint, uint, string) error {
 	return m.forceLogoutErr
 }
-func (m mockAdminServiceForHandlers) ListTenantSessions(context.Context) ([]services.SessionInfo, error) {
-	return []services.SessionInfo{{ID: "sess"}}, m.listSessErr
+func (m mockAdminServiceForHandlers) ListTenantSessions(context.Context) ([]services.AdminSessionInfo, error) {
+	return []services.AdminSessionInfo{{SessionInfo: services.SessionInfo{ID: "sess"}, UserID: 1, Username: "alice"}}, m.listSessErr
 }
 func (m mockAdminServiceForHandlers) ExportAuditLogs(context.Context, string) ([]byte, string, error) {
 	if m.exportAuditErr != nil {

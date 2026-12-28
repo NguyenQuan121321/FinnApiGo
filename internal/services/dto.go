@@ -70,21 +70,30 @@ type CompleteMFALoginInput struct {
 
 // UserProfile is the sanitized user payload for /me and /login responses.
 type UserProfile struct {
-	ID              uint      `json:"id"`
-	Username        string    `json:"username"`
-	Email           string    `json:"email"`
-	FullName        string    `json:"fullName"`
-	Role            string    `json:"role"`
-	IsActive        bool      `json:"isActive"`
-	IsEmailVerified bool      `json:"isEmailVerified"`
-	CreatedAt       time.Time `json:"createdAt"`
+	ID              uint       `json:"id"`
+	Username        string     `json:"username"`
+	Email           string     `json:"email"`
+	FullName        string     `json:"fullName"`
+	Role            string     `json:"role"`
+	IsActive        bool       `json:"isActive"`
+	IsEmailVerified bool       `json:"isEmailVerified"`
+	IsLocked        bool       `json:"isLocked"`
+	LockedUntil     *time.Time `json:"lockedUntil"`
+	CreatedAt       time.Time  `json:"createdAt"`
 }
 
 // FromUser builds a UserProfile from a model, stripping the password hash.
 func FromUser(u *models.User) UserProfile {
+	isLocked := u.LockedUntil != nil && time.Now().Before(*u.LockedUntil)
+	var lockedUntil *time.Time
+	if isLocked {
+		utc := u.LockedUntil.UTC()
+		lockedUntil = &utc
+	}
 	return UserProfile{
 		ID: u.ID, Username: u.Username, Email: u.Email, FullName: u.FullName,
 		Role: u.Role, IsActive: u.IsActive, IsEmailVerified: u.IsEmailVerified,
+		IsLocked: isLocked, LockedUntil: lockedUntil,
 		CreatedAt: u.CreatedAt,
 	}
 }
@@ -101,6 +110,14 @@ type SessionInfo struct {
 	LastActiveAt     time.Time `json:"lastActiveAt"`
 	ExpiresAt        time.Time `json:"expiresAt"`
 	IsCurrent        bool      `json:"isCurrent"`
+}
+
+// AdminSessionInfo extends SessionInfo with owning user identity for
+// GET /api/v1/admin/sessions.
+type AdminSessionInfo struct {
+	SessionInfo
+	UserID   uint   `json:"userId"`
+	Username string `json:"username"`
 }
 
 // MFAMethodsResult is the aggregated MFA status for GET /api/v1/auth/mfa/methods (P1.5).

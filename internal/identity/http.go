@@ -58,19 +58,26 @@ func ValidateServiceKeys(k ServiceKeys, applicationKeys ...string) error {
 	return nil
 }
 
+const defaultIntrospectRPS = 120
+
 type Handler struct {
-	JWT       *jwt.JWTManager
-	Authority *Authority
-	Keys      ServiceKeys
+	JWT           *jwt.JWTManager
+	Authority     *Authority
+	Keys          ServiceKeys
+	TrustProxyTLS bool
+	IntrospectRPS int
 }
 
-// POST accepts only a JWT and expected tenant; service identity is fixed to
-// jakeai-service and can introspect only a user JWT granting its own audience.
-// X-Forwarded-Proto is never a TLS authority here. Use actual TLS termination
-// on the private route or a trusted ingress that preserves authenticated TLS.
+// Handle serves POST /api/v1/identity/introspect. It accepts only a JWT and
+// expected tenant; service identity is fixed to jakeai-service and can
+// introspect only a user JWT granting its own audience.
+// Direct TLS (c.Request.TLS != nil) is required by default. When TrustProxyTLS
+// is explicitly enabled behind a trusted TLS-terminating edge proxy (such as
+// Render), X-Forwarded-Proto: https is also accepted.
 func (h *Handler) Handle(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if c.Request.TLS == nil {
+	hasTLS := c.Request.TLS != nil || (h.TrustProxyTLS && strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https"))
+	if !hasTLS {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "tls_required"})
 		return
 	}
@@ -88,7 +95,11 @@ func (h *Handler) Handle(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "state_unavailable"})
 		return
 	}
-	allowed, err := h.Authority.Store.Admit(c.Request.Context(), "identity:service:jakeai-service", 120, time.Second)
+	rps := h.IntrospectRPS
+	if rps <= 0 {
+		rps = defaultIntrospectRPS
+	}
+	allowed, err := h.Authority.Store.Admit(c.Request.Context(), "identity:service:jakeai-service", int64(rps), time.Second)
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "state_unavailable"})
 		return

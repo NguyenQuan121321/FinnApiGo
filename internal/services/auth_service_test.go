@@ -118,6 +118,39 @@ func TestRegister_RejectsDuplicateEmail(t *testing.T) {
 	}
 }
 
+func TestRegister_DuplicateUsernameNeverLeaksVictimEmail(t *testing.T) {
+	svc, _, _, audit, notify := newTestAuthService()
+	if _, err := svc.Register(context.Background(), RegisterInput{
+		Username: "victim", Email: "victim@private.example", Password: "Password1", FullName: "Victim Real",
+	}); err != nil {
+		t.Fatalf("first register failed: %v", err)
+	}
+	profile, err := svc.Register(context.Background(), RegisterInput{
+		Username: "victim", Email: "probe@evil.com", Password: "Password1", FullName: "Probe Name",
+	})
+	if err != nil {
+		t.Fatalf("expected neutral 201 success, got %v", err)
+	}
+	if profile.Email != "probe@evil.com" {
+		t.Fatalf("expected caller-submitted email probe@evil.com, got %q", profile.Email)
+	}
+	if strings.Contains(profile.Email, "victim") || profile.FullName != "Probe Name" || profile.ID != 0 {
+		t.Fatalf("duplicate registration leaked victim data or ID: %+v", profile)
+	}
+	time.Sleep(50 * time.Millisecond)
+	notify.mu.Lock()
+	alertTo := notify.lastAlertTo
+	alertCount := notify.alertsSent
+	notify.mu.Unlock()
+	if alertCount != 1 || alertTo != "victim@private.example" {
+		t.Fatalf("expected 1 alert sent to victim@private.example, got count=%d to=%q", alertCount, alertTo)
+	}
+	events := audit.byEvent(models.AuditEventRegisterDuplicate)
+	if len(events) != 1 || events[0].Email != "victim@private.example" {
+		t.Fatalf("expected 1 duplicate audit event targeting owner, got %+v", events)
+	}
+}
+
 func TestRegister_RejectsWeakPassword(t *testing.T) {
 	svc, _, _, _, _ := newTestAuthService()
 	cases := []string{"short", "onlyletters", "12345678", ""}

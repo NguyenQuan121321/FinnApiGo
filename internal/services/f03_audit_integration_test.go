@@ -76,7 +76,7 @@ func f03DB(t *testing.T) (*gorm.DB, string) {
 	mutationMust(t, database.RunMigrations(dsn))
 	v, dirty, err := database.MigrationsVersion(dsn)
 	mutationMust(t, err)
-	if v != 6 || dirty {
+	if v != 7 || dirty {
 		t.Fatal("migration state", v, dirty)
 	}
 	db, err := gorm.Open(gormmysql.Open(dsn), &gorm.Config{Logger: logger.Discard})
@@ -321,7 +321,7 @@ func TestF03MigrationLegacyUpDown(t *testing.T) {
 	m, err := migrate.NewWithSourceInstance("iofs", src, "mysql://"+dsn)
 	mutationMust(t, err)
 	defer func() { _, _ = m.Close() }()
-	mutationMust(t, m.Steps(-1))
+	mutationMust(t, m.Migrate(5))
 	mutationMust(t, db.Exec("INSERT INTO audit_logs(tenant_id,event,email,record_hash) VALUES ('default','legacy','synthetic@example.invalid','untrusted-old-signature')").Error)
 	mutationMust(t, m.Up())
 	var legacy models.AuditLog
@@ -337,7 +337,7 @@ func TestF03MigrationLegacyUpDown(t *testing.T) {
 	mutationMust(t, m.Up())
 	v, dirty, err := m.Version()
 	mutationMust(t, err)
-	if v != 6 || dirty {
+	if v != 7 || dirty {
 		t.Fatal("migration replay", v, dirty)
 	}
 	t.Log("real MySQL 0005 legacy fixture -> 0006 preserves v0/unverifiable; all migrations DOWN/UP clean")

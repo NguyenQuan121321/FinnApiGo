@@ -21,8 +21,8 @@ import (
 func CORS(allowedOrigins []string) gin.HandlerFunc {
 	allowed := make(map[string]struct{}, len(allowedOrigins))
 	for _, o := range allowedOrigins {
-		if trimmed := strings.TrimRight(strings.TrimSpace(o), "/"); trimmed != "" {
-			allowed[strings.TrimRight(trimmed, "/")] = struct{}{}
+		if trimmed := strings.TrimRight(strings.TrimSpace(o), "/"); trimmed != "" && trimmed != "*" {
+			allowed[trimmed] = struct{}{}
 		}
 	}
 	return func(c *gin.Context) {
@@ -37,12 +37,13 @@ func CORS(allowedOrigins []string) gin.HandlerFunc {
 		}
 		c.Header("Vary", "Origin")
 		c.Header("Access-Control-Allow-Origin", origin)
+		c.Header("Access-Control-Expose-Headers", "X-Request-ID, X-Correlation-ID, X-Tenant-ID")
 		// Preflight: OPTIONS + Access-Control-Request-Method. Short-circuit
 		// here — the OPTIONS request has no route of its own (all API verbs
 		// are POST/GET/DELETE) and must never reach the 404 fallback.
 		if c.Request.Method == http.MethodOptions && c.GetHeader("Access-Control-Request-Method") != "" {
 			c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
+			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, X-Correlation-ID, X-Sudo-Token, X-Tenant-ID, X-Tenant-Slug, traceparent")
 			c.Header("Access-Control-Max-Age", "600")
 			c.AbortWithStatus(http.StatusNoContent)
 			return

@@ -205,6 +205,29 @@ func (r *UserRepository) SetEmailVerified(ctx context.Context, user *models.User
 	return updateScoped(database.FromContext(ctx, r.db).Model(&models.User{}).Where("id = ? AND tenant_id = ?", user.ID, tenant.FromContext(ctx)), map[string]any{"is_email_verified": verified})
 }
 
+// FindUsernamesByIDs resolves usernames for the given user IDs strictly within
+// the caller's tenant.
+func (r *UserRepository) FindUsernamesByIDs(ctx context.Context, ids []uint) (map[uint]string, error) {
+	out := make(map[uint]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID       uint
+		Username string
+	}
+	if err := database.FromContext(ctx, r.db).Model(&models.User{}).
+		Select("id, username").
+		Where("tenant_id = ? AND id IN ?", tenant.FromContext(ctx), ids).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = row.Username
+	}
+	return out, nil
+}
+
 // ListPaginated retrieves users within a tenant with optional search filter (P2.3 admin).
 func (r *UserRepository) ListPaginated(ctx context.Context, tenantID string, page, limit int, search string) ([]models.User, int64, error) {
 	var err error

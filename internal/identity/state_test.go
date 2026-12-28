@@ -326,3 +326,100 @@ func TestServiceKeyPolicy(t *testing.T) {
 		t.Fatal("resolved recovery key material reused")
 	}
 }
+
+func TestHTTPProxyTLSAndIntrospectRPS(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	must(t, err)
+	conn, err := db.DB()
+	must(t, err)
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() { must(t, conn.Close()) })
+	must(t, db.AutoMigrate(&models.User{}, &models.Tenant{}, &models.Session{}, &models.AccessRevocation{}, &models.Permission{}, &models.Role{}, &models.RolePermission{}, &models.UserRole{}))
+
+	s := store.NewInMemoryStore(0)
+	defer s.Close()
+	m := manager(t)
+	a := &identity.Authority{DB: db, Store: s}
+
+	must(t, db.Create(&models.Tenant{ID: "default", Slug: "default", Name: "Default", IsActive: true}).Error)
+	u := models.User{TenantID: "default", Username: "proxy-user", Email: "proxy@example.invalid", Password: "hash", IsActive: true}
+	must(t, db.Create(&u).Error)
+	sess := models.Session{ID: uuid.NewString(), TenantID: "default", UserID: u.ID, LastActiveAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
+	must(t, db.Create(&sess).Error)
+	p := models.Permission{Name: "rag:read"}
+	must(t, db.Create(&p).Error)
+	role := models.Role{TenantID: "default", Name: "reader"}
+	must(t, db.Create(&role).Error)
+	must(t, db.Create(&models.RolePermission{RoleID: role.ID, PermissionID: p.ID}).Error)
+	must(t, db.Create(&models.UserRole{UserID: u.ID, RoleID: role.ID}).Error)
+
+	tok, err := m.IssueAccessV1(u.ID, "user", "", time.Minute, 0, 0, sess.ID, "default", []string{"rag:read"})
+	must(t, err)
+	k := identity.ServiceKeys{CurrentID: "svc", CurrentSecret: key("proxy-state")}
+
+	do := func(h *identity.Handler, fwdProto string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"token": tok, "tenant_id": "default"})
+		must(t, err)
+		r := gin.New()
+		r.POST("/identity", h.Handle)
+		req := httptest.NewRequest(http.MethodPost, "/identity", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+k.CurrentSecret)
+		req.Header.Set("X-Service-Key-ID", k.CurrentID)
+		if fwdProto != "" {
+			req.Header.Set("X-Forwarded-Proto", fwdProto)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// Default (TrustProxyTLS=false): both direct HTTP and proxied HTTPS header return 503.
+	strictHandler := &identity.Handler{JWT: m, Authority: a, Keys: k, TrustProxyTLS: false, IntrospectRPS: 120}
+	for _, tc := range []struct{ name, proto string }{
+		{"direct http flag false", ""},
+		{"proxied https flag false", "https"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := do(strictHandler, tc.proto)
+			if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "tls_required") {
+				t.Fatalf("status=%d body=%s, want 503 tls_required", w.Code, w.Body.String())
+			}
+		})
+	}
+
+	// TrustProxyTLS=true: exact https header succeeds; absent/http/ambiguous header fails 503.
+	proxyHandler := &identity.Handler{JWT: m, Authority: a, Keys: k, TrustProxyTLS: true, IntrospectRPS: 120}
+	for _, tc := range []struct {
+		name, proto string
+		want        int
+	}{
+		{"proxied https flag true", "https", http.StatusOK},
+		{"proxied HTTPS flag true", "HTTPS", http.StatusOK},
+		{"direct http without header flag true", "", http.StatusServiceUnavailable},
+		{"proxied http flag true", "http", http.StatusServiceUnavailable},
+		{"ambiguous proto flag true", "https, http", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := do(proxyHandler, tc.proto)
+			if w.Code != tc.want {
+				t.Fatalf("status=%d body=%s, want %d", w.Code, w.Body.String(), tc.want)
+			}
+		})
+	}
+
+	// Configurable IntrospectRPS: limit of 2 admits 2 requests and returns 429 on the 3rd.
+	rlStore := store.NewInMemoryStore(0)
+	defer rlStore.Close()
+	rlHandler := &identity.Handler{JWT: m, Authority: &identity.Authority{DB: db, Store: rlStore}, Keys: k, TrustProxyTLS: true, IntrospectRPS: 2}
+	for i := 0; i < 2; i++ {
+		if w := do(rlHandler, "https"); w.Code != http.StatusOK {
+			t.Fatalf("request %d status=%d body=%s, want 200", i+1, w.Code, w.Body.String())
+		}
+	}
+	w := do(rlHandler, "https")
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {
+		t.Fatalf("3rd request status=%d retry-after=%q body=%s, want 429", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+	}
+}

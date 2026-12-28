@@ -182,6 +182,11 @@ func TestV1CrossLanguageContract(t *testing.T) {
 		}
 		add("valid "+tid, tok, tid, JakeAudience, true)
 	}
+	ragOnlyTok, err := m.IssueAccessV1(7, "user", "", time.Minute, 0, 0, "synthetic-session", "default", []string{"rag:read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add("valid non-chat rag:read", ragOnlyTok, "default", JakeAudience, true)
 	for _, perms := range [][]string{nil, {}, {"*"}, {"chat:*"}, {"users:read"}} {
 		tok, err := m.IssueAccessV1(7, "admin", "", time.Minute, 0, 0, "synthetic-session", "default", perms)
 		if err != nil {
@@ -332,4 +337,51 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestV1JakeAudienceLeastPrivilege(t *testing.T) {
+	m := strictManager(t)
+	if len(JakePermissions) != 13 {
+		t.Fatalf("expected 13 canonical Jake permissions, got %d", len(JakePermissions))
+	}
+	for _, perm := range JakePermissions {
+		tok, err := m.IssueAccessV1(7, "user", "", time.Minute, 0, 0, "sid-lp", "default", []string{perm})
+		if err != nil {
+			t.Fatalf("issue for %s: %v", perm, err)
+		}
+		if _, err := m.VerifyAccessV1(tok, JakeAudience); err != nil {
+			t.Fatalf("permission %s must grant %s audience: %v", perm, JakeAudience, err)
+		}
+		claims, err := m.VerifyAccessV1(tok, FinnAudience)
+		if err != nil {
+			t.Fatalf("permission %s must also grant %s audience: %v", perm, FinnAudience, err)
+		}
+		if len(claims.Audience) != 2 {
+			t.Fatalf("permission %s aud=%v, want [%s %s]", perm, claims.Audience, FinnAudience, JakeAudience)
+		}
+	}
+	for _, perms := range [][]string{
+		nil,
+		{},
+		{"users:read"},
+		{"audit:export"},
+		{"*"},
+		{"rag:*"},
+		{"chat:unknown"},
+	} {
+		tok, err := m.IssueAccessV1(7, "admin", "", time.Minute, 0, 0, "sid-finn", "default", perms)
+		if err != nil {
+			t.Fatalf("issue for %v: %v", perms, err)
+		}
+		if _, err := m.VerifyAccessV1(tok, JakeAudience); err == nil {
+			t.Fatalf("perms %v must NOT grant %s audience", perms, JakeAudience)
+		}
+		claims, err := m.VerifyAccessV1(tok, FinnAudience)
+		if err != nil {
+			t.Fatalf("perms %v must grant %s audience: %v", perms, FinnAudience, err)
+		}
+		if len(claims.Audience) != 1 || claims.Audience[0] != FinnAudience {
+			t.Fatalf("perms %v aud=%v, want [%s]", perms, claims.Audience, FinnAudience)
+		}
+	}
 }

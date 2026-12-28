@@ -387,6 +387,7 @@ type mockNotifier struct {
 	lastVerify    string
 	lastAlertIP   string
 	lastAlertDev  string
+	lastAlertTo   string
 	alertsSent    int
 	verifySendErr error
 }
@@ -421,6 +422,7 @@ func (n *mockNotifier) SendDuplicateRegisterAlert(ctx context.Context, to string
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.alertsSent++
+	n.lastAlertTo = to
 	return nil
 }
 

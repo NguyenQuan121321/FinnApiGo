@@ -62,7 +62,20 @@ type HealthEnvelope struct {
 
 // UserProfile is the sanitized user payload.
 type UserProfile struct {
-	ID              uint      `json:"id" example:"42"`
+	ID              uint       `json:"id" example:"42"`
+	Username        string     `json:"username" example:"johndoe"`
+	Email           string     `json:"email" example:"john@example.com"`
+	FullName        string     `json:"fullName" example:"John Doe"`
+	Role            string     `json:"role" example:"user"`
+	IsActive        bool       `json:"isActive" example:"true"`
+	IsEmailVerified bool       `json:"isEmailVerified" example:"false"`
+	IsLocked        bool       `json:"isLocked" example:"false"`
+	LockedUntil     *time.Time `json:"lockedUntil"`
+	CreatedAt       time.Time  `json:"createdAt" example:"2026-01-15T10:30:00Z"`
+}
+
+// RegisterProfile is the neutral anti-enumeration registration payload without ID.
+type RegisterProfile struct {
 	Username        string    `json:"username" example:"johndoe"`
 	Email           string    `json:"email" example:"john@example.com"`
 	FullName        string    `json:"fullName" example:"John Doe"`
@@ -89,7 +102,7 @@ type TokenPair struct {
 
 // RegisterData is the payload of POST /api/v1/auth/register.
 type RegisterData struct {
-	Profile UserProfile `json:"profile"`
+	Profile RegisterProfile `json:"profile"`
 }
 
 // RegisterEnvelope wraps a registration success response.
@@ -301,16 +314,18 @@ type AdminUsersEnvelope struct {
 	Data    AdminUsersData `json:"data"`
 }
 
-// AdminSessionsData is the payload of GET /api/v1/admin/sessions.
-type AdminSessionsData struct {
-	Sessions []SessionInfo `json:"sessions"`
+// AdminSessionInfo extends SessionInfo with owning user identity for admin session listings.
+type AdminSessionInfo struct {
+	SessionInfo
+	UserID   uint   `json:"userId" example:"42"`
+	Username string `json:"username" example:"johndoe"`
 }
 
 // AdminSessionsEnvelope wraps GET /api/v1/admin/sessions response.
 type AdminSessionsEnvelope struct {
-	Code    int               `json:"code" example:"200"`
-	Message string            `json:"message" example:"tenant sessions retrieved"`
-	Data    AdminSessionsData `json:"data"`
+	Code    int                `json:"code" example:"200"`
+	Message string             `json:"message" example:"tenant sessions retrieved"`
+	Data    []AdminSessionInfo `json:"data"`
 }
 
 // TrustedDeviceInfoData is a single trusted device projection.

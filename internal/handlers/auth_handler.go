@@ -97,7 +97,18 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 	// §1.1 — verification token is NO LONGER in the response; it is emailed.
-	response.Respond(c, http.StatusCreated, "account created", RegisterResponse{Profile: profile})
+	// Omit database ID from registration responses to preserve anti-enumeration.
+	response.Respond(c, http.StatusCreated, "account created", RegisterResponse{
+		Profile: RegisterProfile{
+			Username:        profile.Username,
+			Email:           profile.Email,
+			FullName:        profile.FullName,
+			Role:            profile.Role,
+			IsActive:        profile.IsActive,
+			IsEmailVerified: profile.IsEmailVerified,
+			CreatedAt:       profile.CreatedAt,
+		},
+	})
 }
 
 // Login godoc

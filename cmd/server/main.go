@@ -165,7 +165,16 @@ func run() error {
 		return fmt.Errorf("error-aware identity store required")
 	}
 	stateAuthority := &identity.Authority{DB: db, Store: securityStore}
-	stateHandler := &identity.Handler{JWT: jwtMgr, Authority: stateAuthority, Keys: stateKeys}
+	stateHandler := &identity.Handler{
+		JWT:           jwtMgr,
+		Authority:     stateAuthority,
+		Keys:          stateKeys,
+		TrustProxyTLS: cfg.JWT.IdentityTrustProxyTLS,
+		IntrospectRPS: cfg.JWT.IdentityIntrospectRPS,
+	}
+	if cfg.JWT.IdentityTrustProxyTLS {
+		slog.Warn("identity: IDENTITY_TRUST_PROXY_TLS=true — trusting X-Forwarded-Proto: https on /api/v1/identity/introspect; only enable behind a trusted TLS-terminating edge proxy")
+	}
 	if cfg.JWT.PreviousSecret != "" && cfg.JWT.PreviousSecret != cfg.JWT.Secret {
 		slog.Info("jwt: rotation active — current + previous secrets accepted until configured retirement deadline")
 	}
