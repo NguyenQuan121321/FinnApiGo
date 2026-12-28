@@ -174,7 +174,7 @@ func TestJWT_VerifyAcceptsPreviousKeyVersion_K2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rotated := NewRotatingJWTManager("k2-current-secret", "k2-previous-secret", "issuer")
+	rotated := NewRotatingJWTManager("k2-current-secret", "k2-previous-secret", "issuer") // gitleaks:allow
 	claims, err := rotated.Verify(legacy)
 	if err != nil {
 		t.Fatalf("previous-key token must verify after rotation: %v", err)
@@ -200,7 +200,7 @@ func TestJWT_VerifyAcceptsPreviousKeyVersion_K2(t *testing.T) {
 // kid header; the verifier must still accept them while the keyset covers
 // their signing secret (grace window for the rotation rollout).
 func TestJWT_VerifyLegacyTokenWithoutKid_K2(t *testing.T) {
-	rotated := NewRotatingJWTManager("k2-current-secret", "k2-previous-secret", "issuer")
+	rotated := NewRotatingJWTManager("k2-current-secret", "k2-previous-secret", "issuer") // gitleaks:allow
 	mk := func(secret string) string {
 		claims := Claims{UserID: 1, Type: TokenTypeAccess, RegisteredClaims: jwtv5.RegisteredClaims{
 			Issuer: "issuer", ExpiresAt: jwtv5.NewNumericDate(time.Now().Add(time.Minute)),

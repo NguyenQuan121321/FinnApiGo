@@ -28,7 +28,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (SHA-pinned)
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.12'
           cache: true
 
       - name: Check gofmt formatting
@@ -64,7 +64,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (SHA-pinned)
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.12'
           cache: true
 
       - name: Build all packages
@@ -148,7 +148,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (SHA-pinned)
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.12'
           cache: true
 
       - name: Verify migration up -> down -> up dry-run
@@ -193,7 +193,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0 (SHA-pinned)
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.12'
           cache: true
 
       - name: Run govulncheck

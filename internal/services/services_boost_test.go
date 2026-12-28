@@ -604,10 +604,9 @@ func TestAuthService_Me_CurrentPwdVersion_ListSessions_RevokeSession(t *testing.
 
 	// 7. Logout & LogoutAll
 	rawRefresh := "raw-refresh-tok"
-	// #nosec G101 -- test mock token hash, not real credentials
 	rtLogout := &models.RefreshToken{
 		UserID:    u.ID,
-		TokenHash: "921820464fba282b82142475ab5215c26cc800f1c9fc63630f9a76d8b688d0f1", // sha256 of rawRefresh
+		TokenHash: hash.HashToken(rawRefresh),
 		ExpiresAt: time.Now().Add(time.Hour),
 		SessionID: "sess-to-logout",
 	}

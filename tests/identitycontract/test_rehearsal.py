@@ -124,7 +124,7 @@ class RehearsalTests(unittest.TestCase):
         token = r.signed(current, "new", key)
         old_token = r.signed(old, "old", old_key)
         environment = {"F02_ACCESS_TOKEN": token, "F02_PREVIOUS_ACCESS_TOKEN": old_token,
-                       "F02_CURRENT_SIGNING_KEY": key, "F02_PREVIOUS_SIGNING_KEY": old_key,
+                       "F02_CURRENT_SIGNING_KEY": key, "F02_PREVIOUS_SIGNING_KEY": old_key,  # gitleaks:allow
                        "F02_CURRENT_SERVICE_KEY": "service-canary", "F02_PREVIOUS_SERVICE_KEY": "old-service-canary",
                        "F02_SYNTHETIC_EMAIL": "fixture@example.invalid", "F02_SYNTHETIC_PASSWORD": "password-canary"}
         probe = r.Probe(m)

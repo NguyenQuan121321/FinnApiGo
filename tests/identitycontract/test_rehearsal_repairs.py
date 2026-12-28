@@ -32,7 +32,7 @@ class RotationControl:
         self.legacy = r.signed({k: v for k, v in self.current.items() if k != "contract_ver"}, "new", self.key)
         self.env = {"F02_ACCESS_TOKEN": self.token, "F02_PREVIOUS_ACCESS_TOKEN": self.old_token,
                     "F02_LEGACY_ACCESS_TOKEN": self.legacy,
-                    "F02_CURRENT_SIGNING_KEY": self.key, "F02_PREVIOUS_SIGNING_KEY": self.old_key,
+                    "F02_CURRENT_SIGNING_KEY": self.key, "F02_PREVIOUS_SIGNING_KEY": self.old_key,  # gitleaks:allow
                     "F02_CURRENT_SERVICE_KEY": "synthetic-current", "F02_PREVIOUS_SERVICE_KEY": "synthetic-old",
                     "F02_SYNTHETIC_EMAIL": "fixture@example.invalid", "F02_SYNTHETIC_PASSWORD": "password-canary"}
         self.phase, self.retain_old, self.accept_legacy = phase, retain_old, accept_legacy
