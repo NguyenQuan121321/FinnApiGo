@@ -21,14 +21,11 @@ func testPhase2DB(t *testing.T) *gorm.DB {
 		&models.Tenant{},
 		&models.User{},
 		&models.Session{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.Permission{},
 		&models.Role{},
 		&models.RolePermission{},
 		&models.UserRole{},
-		&models.TrustedDevice{},
-		&models.WebhookEndpoint{},
-		&models.WebhookDelivery{},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -157,108 +154,6 @@ func TestRBACRepository_AllMethods(t *testing.T) {
 	}
 }
 
-func TestTrustedDeviceRepository_AllMethods(t *testing.T) {
-	ctx := context.Background()
-	db := testPhase2DB(t)
-	if err := db.Create(&models.User{ID: 55, TenantID: "default", Username: "owner", Email: "owner@example.com", Password: "hash"}).Error; err != nil {
-		t.Fatal(err)
-	}
-	repo := NewTrustedDeviceRepository(db)
-
-	now := time.Now()
-	d := &models.TrustedDevice{
-		DeviceHash: "hash-device-1",
-		UserID:     55,
-		DeviceName: "MacBook",
-		IPAddress:  "1.1.1.1",
-		ExpiresAt:  time.Now().Add(30 * 24 * time.Hour),
-		LastUsedAt: &now,
-		Revoked:    false,
-	}
-
-	// 1. Create
-	if err := repo.Create(ctx, d); err != nil {
-		t.Fatalf("Create trusted device failed: %v", err)
-	}
-
-	// 2. FindByDeviceHash
-	got, err := repo.FindByDeviceHash(ctx, "hash-device-1")
-	if err != nil || got == nil || got.DeviceHash != "hash-device-1" {
-		t.Fatalf("FindByDeviceHash failed: %v", err)
-	}
-
-	// 3. TouchUsage
-	if err := repo.TouchUsage(ctx, d.ID, time.Now()); err != nil {
-		t.Fatalf("TouchUsage failed: %v", err)
-	}
-
-	// 4. ListByUser
-	devices, err := repo.ListByUser(ctx, 55)
-	if err != nil || len(devices) != 1 {
-		t.Fatalf("ListByUser failed: %v", err)
-	}
-
-	// 5. Revoke
-	if err := repo.Revoke(ctx, d.ID, 55); err != nil {
-		t.Fatalf("Revoke failed: %v", err)
-	}
-	revokedDevice, err := repo.FindByDeviceHash(ctx, "hash-device-1")
-	if err != nil || revokedDevice != nil {
-		t.Fatalf("expected nil device for revoked hash, got %v, err=%v", revokedDevice, err)
-	}
-}
-
-func TestWebhookRepository_AllMethods(t *testing.T) {
-	ctx := tenant.WithTenant(context.Background(), "tenant-hook")
-	db := testPhase2DB(t)
-	repo := NewWebhookRepository(db)
-
-	ep := &models.WebhookEndpoint{
-		ID:       "ep-1",
-		TenantID: "tenant-hook",
-		URL:      "https://example.com/webhook",
-		Secret:   "sec-123",
-		Events:   "user.created,user.locked",
-		IsActive: true,
-	}
-
-	// 1. CreateEndpoint
-	if err := repo.CreateEndpoint(ctx, ep); err != nil {
-		t.Fatalf("CreateEndpoint failed: %v", err)
-	}
-
-	// 2. FindActiveEndpointsByEvent
-	eps, err := repo.FindActiveEndpointsByEvent(ctx, "tenant-hook", "user.created")
-	if err != nil || len(eps) != 1 {
-		t.Fatalf("FindActiveEndpointsByEvent failed: len=%d, err=%v", len(eps), err)
-	}
-
-	// 3. CreateDelivery
-	delivery := &models.WebhookDelivery{
-		ID:         "del-1",
-		EndpointID: ep.ID,
-		Event:      "user.created",
-		Payload:    `{"userId":1}`,
-		Status:     "pending",
-		Attempts:   0,
-	}
-	if err := repo.CreateDelivery(ctx, delivery); err != nil {
-		t.Fatalf("CreateDelivery failed: %v", err)
-	}
-
-	// 4. GetPendingDeliveries
-	pending, err := repo.GetPendingDeliveries(ctx, 10)
-	if err != nil || len(pending) != 1 {
-		t.Fatalf("GetPendingDeliveries failed: len=%d, err=%v", len(pending), err)
-	}
-
-	// 5. UpdateDeliveryStatus
-	code := 200
-	if err := repo.UpdateDeliveryStatus(ctx, delivery.ID, "delivered", 1, nil, &code, ""); err != nil {
-		t.Fatalf("UpdateDeliveryStatus failed: %v", err)
-	}
-}
-
 func TestUserRepository_ListPaginatedAndSetLock(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), "tenant-users")
 	db := testPhase2DB(t)
@@ -287,10 +182,10 @@ func TestUserRepository_ListPaginatedAndSetLock(t *testing.T) {
 	}
 }
 
-func TestAuditRepository_VerifyChainAndStreaming(t *testing.T) {
+func TestAuditRepository_StreamingAndPagination(t *testing.T) {
 	ctx := tenant.WithTenant(context.Background(), "tenant-audit")
 	db := testPhase2DB(t)
-	repo := NewAuditRepository(db, WithAuditKeys(durableKeys(t, "k1", "k1")))
+	repo := NewAuditRepository(db)
 
 	uID := uint(1)
 	repo.Record(ctx, &models.AuditLog{
@@ -310,28 +205,32 @@ func TestAuditRepository_VerifyChainAndStreaming(t *testing.T) {
 		Detail:   "password updated",
 	})
 
-	// 1. VerifyChain valid
-	valid, err := repo.VerifyChain(ctx, "tenant-audit")
-	if err != nil || !valid {
-		t.Fatalf("VerifyChain failed: valid=%v, err=%v", valid, err)
-	}
-
-	// 2. FindAllPaginated
+	// 1. FindAllPaginated
 	items, total, err := repo.FindAllPaginated(ctx, "tenant-audit", 1, 10)
 	if err != nil || total != 2 || len(items) != 2 {
 		t.Fatalf("FindAllPaginated failed: total=%d, len=%d, err=%v", total, len(items), err)
 	}
 
-	// 3. StreamAll
+	// 2. StreamAll
 	streamItems, err := repo.StreamAll(ctx, "tenant-audit")
 	if err != nil || len(streamItems) != 2 {
 		t.Fatalf("StreamAll failed: len=%d, err=%v", len(streamItems), err)
 	}
+	for _, it := range streamItems {
+		if it.Sequence != nil || it.EventID == "" || it.Email != "" || it.Detail != "" {
+			t.Fatalf("unexpected direct audit row: %+v", it)
+		}
+	}
 
-	// 4. StreamBounded
+	// 3. StreamBounded
 	boundedItems, err := repo.StreamBounded(ctx, "tenant-audit", 1)
 	if err != nil || len(boundedItems) != 1 {
 		t.Fatalf("StreamBounded(1) failed: len=%d, err=%v", len(boundedItems), err)
+	}
+
+	// 4. Cross-tenant query rejected
+	if _, err := repo.StreamAll(ctx, "foreign-tenant"); err == nil {
+		t.Fatal("expected error for foreign tenant StreamAll")
 	}
 }
 

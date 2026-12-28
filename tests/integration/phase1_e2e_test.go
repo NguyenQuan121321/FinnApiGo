@@ -33,7 +33,7 @@ func TestE2E_Phase1_UserLifecycle(t *testing.T) {
 		&models.User{},
 		&models.RefreshToken{},
 		&models.Session{},
-		&models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{},
+		&models.AuditLog{},
 		&models.TOTPDevice{},
 		&models.RecoveryCode{},
 		&models.PasskeyCredential{},
@@ -72,7 +72,7 @@ func TestE2E_Phase1_UserLifecycle(t *testing.T) {
 	authSvc := services.NewAuthService(
 		userRepo, tokenRepo, nil, auditRepo, kvStore,
 		jwtMgr, authCfg, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour},
-		nil, nil, nil, totpRepo, totpSvc,
+		nil, nil, totpRepo, totpSvc,
 		services.WithAuthPasskeys(passkeyRepo),
 		services.WithAuthOAuthIdents(oauthRepo),
 	)

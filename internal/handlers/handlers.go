@@ -5,7 +5,6 @@ package handlers
 
 import (
 	"errors"
-	"github.com/finnapigo/finnapigo/internal/audit"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -43,8 +42,7 @@ func statusForError(err error) (int, string) {
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, services.ErrInvalidInput), errors.Is(err, services.ErrPasswordTooWeak),
 		errors.Is(err, services.ErrCaptchaRequired), errors.Is(err, services.ErrCannotUnlinkOnlyMethod),
-		errors.Is(err, services.ErrCannotLockSelf), errors.Is(err, services.ErrWebhookSSRFBlocked),
-		errors.Is(err, services.ErrInvalidWebhookURL):
+		errors.Is(err, services.ErrCannotLockSelf):
 		return http.StatusBadRequest, err.Error()
 	case errors.Is(err, services.ErrDisposableEmail), errors.Is(err, services.ErrPasswordBreached):
 		return http.StatusUnprocessableEntity, err.Error()
@@ -58,8 +56,6 @@ func statusForError(err error) (int, string) {
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, services.ErrOAuthCodeExchangeFailed), errors.Is(err, services.ErrOAuthTokenVerificationFailed):
 		return http.StatusBadGateway, err.Error()
-	case errors.Is(err, audit.ErrUnavailable):
-		return http.StatusServiceUnavailable, "durable audit unavailable"
 	case errors.Is(err, services.ErrIdentityUnavailable):
 		return http.StatusServiceUnavailable, "identity state unavailable"
 	case errors.Is(err, services.ErrRateLimited):

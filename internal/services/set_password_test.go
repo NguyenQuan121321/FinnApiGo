@@ -3,7 +3,7 @@ package services
 // SetPassword tests run the REAL AuthService against real GORM repositories
 // backed by an in-memory SQLite database (same driver as the repository
 // tests), so they cover the exact persistence path production uses:
-// FindByID → UpdatePassword → audit row. The "already has a password" guard
+// FindByID â†’ UpdatePassword â†’ audit row. The "already has a password" guard
 // is the core security boundary of this endpoint and is proven here end to
 // end, including that the old password keeps working after a rejected
 // attempt.
@@ -26,7 +26,7 @@ import (
 
 // newSQLiteAuthService wires the real AuthService to real GORM repositories
 // over an in-memory SQLite DB (mirrors the repositories tests' testDB helper).
-// store is nil — SetPassword never touches it, and Login skips its velocity
+// store is nil â€” SetPassword never touches it, and Login skips its velocity
 // limiter when nil so the happy paths stay undisturbed.
 func newSQLiteAuthService(t *testing.T) (*AuthService, *gorm.DB) {
 	t.Helper()
@@ -34,7 +34,7 @@ func newSQLiteAuthService(t *testing.T) (*AuthService, *gorm.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}); err != nil {
 		t.Fatal(err)
 	}
 	svc := NewAuthService(
@@ -42,12 +42,12 @@ func newSQLiteAuthService(t *testing.T) (*AuthService, *gorm.DB) {
 		repositories.NewRefreshTokenRepository(db),
 		repositories.NewUsedTokenRepository(db),
 		repositories.NewAuditRepository(db),
-		nil, // store — see comment above
+		nil, // store â€” see comment above
 		jwt.NewJWTManager("test-secret", "test-issuer"),
 		config.AuthConfig{MaxLoginAttempts: 5, LoginLockoutDuration: 15 * time.Minute, BcryptCost: hash.MinCost},
 		config.RateLimitConfig{},
 		config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour},
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
 	)
 	return svc, db
 }
@@ -114,7 +114,7 @@ func TestSetPassword_SuccessForOAuthOnlyAccount(t *testing.T) {
 		t.Error("expected an access token from login")
 	}
 
-	// Audited as the DISTINCT password_set event — and never as a change.
+	// Audited as the DISTINCT password_set event â€” and never as a change.
 	assertAuditCount(t, db, models.AuditEventPasswordSet, u.ID, 1)
 	assertAuditCount(t, db, models.AuditEventPasswordChanged, u.ID, 0)
 }
@@ -156,7 +156,7 @@ func TestSetPassword_RejectsWeakPassword(t *testing.T) {
 	svc, db := newSQLiteAuthService(t)
 	u := seedUser(t, db, "gina", "gina@example.com", "")
 
-	// Same rejection set the existing Register/ChangePassword tests use —
+	// Same rejection set the existing Register/ChangePassword tests use â€”
 	// the strength rules are shared, not reimplemented.
 	for _, pw := range []string{"short1", "onlyletters", "12345678", ""} {
 		err := svc.SetPassword(context.Background(), u.ID, pw, "1.2.3.4")

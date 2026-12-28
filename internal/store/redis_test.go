@@ -195,24 +195,6 @@ func TestRedisStore_Take(t *testing.T) {
 	}
 }
 
-func TestRedisStore_Renew(t *testing.T) {
-	s, mr, cleanup := newMiniredisStore(t)
-	defer cleanup()
-
-	if s.Renew("missing", time.Minute) {
-		t.Error("Renew on missing key should return false")
-	}
-
-	s.Set("k", "v", time.Second)
-	if !s.Renew("k", 10*time.Minute) {
-		t.Fatal("Renew on existing key should return true")
-	}
-	mr.FastForward(2 * time.Second)
-	if _, ok := s.Get("k"); !ok {
-		t.Error("key should persist after Renew")
-	}
-}
-
 func TestRedisStore_RenewIfOwner(t *testing.T) {
 	s, _, cleanup := newMiniredisStore(t)
 	defer cleanup()
@@ -307,11 +289,6 @@ func TestRedisStore_DeadRedisErrorBranches(t *testing.T) {
 
 	// Set on dead redis -> logs error and records StoreError
 	s.Set("key", "val", time.Minute)
-
-	// Renew on dead redis -> returns false
-	if s.Renew("key", time.Minute) {
-		t.Error("Renew on dead redis must return false")
-	}
 
 	// RenewIfOwner on dead redis -> returns false
 	if s.RenewIfOwner("key", "owner", time.Minute) {

@@ -21,10 +21,6 @@ func TestSudoMiddleware_AcceptsValidSudoToken(t *testing.T) {
 
 	r := gin.New()
 	r.POST("/sensitive", AuthMiddleware(jwtMgr, nil), SudoMiddleware(jwtMgr), func(c *gin.Context) {
-		until := SudoUntil(c)
-		if until.IsZero() {
-			t.Error("SudoUntil should be set for a token with expiry")
-		}
 		c.JSON(200, nil)
 	})
 

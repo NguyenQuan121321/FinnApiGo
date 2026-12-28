@@ -29,7 +29,7 @@ func testDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.AuditLog{}, &models.UsedToken{}, &models.OAuthIdentity{}, &models.PasskeyCredential{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -438,40 +438,48 @@ func TestPurgeExpired_BatchedSQLShape_P1(t *testing.T) {
 	}
 }
 
-// TestAuditRepository_PurgeOlderThan_R4 — R4: the retention purge removes
-// only rows older than the cutoff (batched, P1 discipline) and leaves recent
-// audit history intact.
-func TestAuditRepository_PurgeOlderThan_R4(t *testing.T) {
+// TestAuditRepository_DirectTenantScopedAndNilSequence verifies direct v1.0
+// audit writes stay tenant-scoped, strip PII, generate unique UUID event IDs,
+// and leave sequence nil so ux_audit_sequence never collides across rows.
+func TestAuditRepository_DirectTenantScopedAndNilSequence(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	repo := NewAuditRepository(db)
+	uid := uint(1)
 
-	old := time.Now().Add(-91 * 24 * time.Hour)
-	for i := 0; i < 3; i++ {
-		if err := db.Create(&models.AuditLog{Event: "old_login", CreatedAt: old}).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := 0; i < 2; i++ {
-		if err := db.Create(&models.AuditLog{Event: "fresh_login", CreatedAt: time.Now()}).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
+	repo.Record(ctx, &models.AuditLog{
+		UserID:    &uid,
+		Email:     "pii@example.com",
+		IPAddress: "203.0.113.5",
+		Detail:    "sensitive detail",
+		Event:     models.AuditEventLoginFailed,
+		Success:   false,
+	})
+	repo.Record(ctx, &models.AuditLog{
+		UserID:  &uid,
+		Event:   models.AuditEventLogin,
+		Success: true,
+	})
 
-	prev := purgeBatchSize
-	purgeBatchSize = 2
-	defer func() { purgeBatchSize = prev }()
-
-	n, err := repo.PurgeOlderThan(ctx, time.Now().Add(-90*24*time.Hour))
-	if err == nil || n != 0 {
-		t.Fatalf("unapproved purge accepted: rows=%d err=%v", n, err)
-	}
-	var remaining int64
-	if err := db.Model(&models.AuditLog{}).Count(&remaining).Error; err != nil {
+	var rows []models.AuditLog
+	if err := db.Order("id ASC").Find(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if remaining != 5 {
-		t.Fatalf("unapproved purge changed history: rows=%d", remaining)
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want 2", len(rows))
 	}
-
+	if rows[0].EventID == "" || rows[1].EventID == "" || rows[0].EventID == rows[1].EventID {
+		t.Fatalf("expected distinct UUID event IDs: %q vs %q", rows[0].EventID, rows[1].EventID)
+	}
+	for i, row := range rows {
+		if row.Sequence != nil {
+			t.Errorf("row[%d].Sequence = %v, want nil", i, *row.Sequence)
+		}
+		if row.TenantID != "default" {
+			t.Errorf("row[%d].TenantID = %q, want default", i, row.TenantID)
+		}
+		if row.Email != "" || row.IPAddress != "" || row.Detail != "" {
+			t.Errorf("row[%d] retained PII: %+v", i, row)
+		}
+	}
 }

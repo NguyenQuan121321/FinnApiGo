@@ -50,7 +50,7 @@ func mutationDB(t *testing.T) *gorm.DB {
 	mutationMust(t, err)
 	conn.SetMaxOpenConns(1)
 	t.Cleanup(func() { mutationMust(t, conn.Close()) })
-	mutationMust(t, db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}))
+	mutationMust(t, db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}))
 	return db
 }
 
@@ -88,7 +88,7 @@ func runStaleUserMutations(t *testing.T, db *gorm.DB, kv interface {
 					mutationMust(t, err)
 					a := &identity.Authority{DB: db, Store: kv}
 					wrapped := &interleavedUsers{UserRepository: users}
-					svc := NewAuthService(wrapped, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), kv, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: time.Minute, RefreshTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(func(ctx context.Context, c *jwt.Claims) error {
+					svc := NewAuthService(wrapped, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), kv, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: time.Minute, RefreshTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(func(ctx context.Context, c *jwt.Claims) error {
 						if err := a.Check(ctx, c); errors.Is(err, identity.ErrInactive) {
 							return ErrInvalidCredentials
 						} else {
@@ -298,7 +298,7 @@ func runMutationOwnership(t *testing.T, db *gorm.DB) {
 			t.Cleanup(kv.Close)
 			wrapped := &interleavedUsers{UserRepository: users}
 			m := jwt.NewJWTManager("public synthetic legacy ceremony key", "finnapigo")
-			svc := NewAuthService(wrapped, repositories.NewRefreshTokenRepository(db), repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), kv, m, config.AuthConfig{}, config.RateLimitConfig{}, config.JWTConfig{}, &mockNotifier{}, nil, nil, nil, nil, WithSessionRepo(repositories.NewSessionRepository(db)))
+			svc := NewAuthService(wrapped, repositories.NewRefreshTokenRepository(db), repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), kv, m, config.AuthConfig{}, config.RateLimitConfig{}, config.JWTConfig{}, &mockNotifier{}, nil, nil, nil, WithSessionRepo(repositories.NewSessionRepository(db)))
 			victim := &models.User{Username: uuid.NewString(), Email: uuid.NewString() + "@example.invalid", Password: "hash", IsActive: true, IsEmailVerified: true, FullName: "Name"}
 			mutationMust(t, users.Create(ctx, victim))
 			wrapped.afterRead = func(inner context.Context) {

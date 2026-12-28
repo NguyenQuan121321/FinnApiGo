@@ -34,7 +34,7 @@ func TestSharedIssuanceV1AndDurableLogout(t *testing.T) {
 	}
 	conn.SetMaxOpenConns(1)
 	defer func() { _ = conn.Close() }()
-	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&models.Tenant{ID: "default", Slug: "default", Name: "Default", IsActive: true}).Error; err != nil {
@@ -52,7 +52,7 @@ func TestSharedIssuanceV1AndDurableLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &identity.Authority{DB: db, Store: s}
-	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
+	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
 	u := &models.User{Username: "synthetic", Email: "synthetic@example.invalid", Password: "hash", IsActive: true, IsEmailVerified: true}
 	if err := users.Create(ctx, u); err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestRefresh_PurgeExpiredPreservesReuseDetection(t *testing.T) {
 	}
 	conn.SetMaxOpenConns(1)
 	defer func() { _ = conn.Close() }()
-	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&models.Tenant{ID: "default", Slug: "default", Name: "Default", IsActive: true}).Error; err != nil {
@@ -137,7 +137,7 @@ func TestRefresh_PurgeExpiredPreservesReuseDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &identity.Authority{DB: db, Store: s}
-	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
+	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
 	u := &models.User{Username: "reuser", Email: "reuser@example.invalid", Password: "hash", IsActive: true, IsEmailVerified: true}
 	if err := users.Create(ctx, u); err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestRegisterAndLogin_DefaultUserRoleGrantsJakePermissions(t *testing.T) {
 	}
 	conn.SetMaxOpenConns(1)
 	defer func() { _ = conn.Close() }()
-	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.AuditHead{}, &models.AuditOutbox{}, &models.AuditBoundary{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.RefreshToken{}, &models.Session{}, &models.AccessRevocation{}, &models.Tenant{}, &models.AuditLog{}, &models.UsedToken{}, &models.Role{}, &models.Permission{}, &models.RolePermission{}, &models.UserRole{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&models.Tenant{ID: "default", Slug: "default", Name: "Default", IsActive: true}).Error; err != nil {
@@ -219,7 +219,7 @@ func TestRegisterAndLogin_DefaultUserRoleGrantsJakePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &identity.Authority{DB: db, Store: s}
-	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour, VerifyTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
+	svc := NewAuthService(users, tokens, repositories.NewUsedTokenRepository(db), repositories.NewAuditRepository(db), s, m, config.AuthConfig{BcryptCost: hash.MinCost}, config.RateLimitConfig{}, config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour, VerifyTTL: time.Hour}, &mockNotifier{}, nil, nil, nil, WithSessionRepo(sessions), WithAuthPermissions(rbac), WithAccessRevoker(a), WithAccessState(a.Check))
 
 	if _, err := svc.Register(ctx, RegisterInput{Username: "newbie", Email: "newbie@example.com", Password: "Password1", FullName: "New User"}); err != nil {
 		t.Fatalf("Register failed: %v", err)

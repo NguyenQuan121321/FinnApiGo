@@ -111,43 +111,6 @@ func TestAuthMiddleware_RejectsExpiredToken(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
-func setupRoleRouter(roles ...string) *gin.Engine {
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-
-	// Mock middleware to set role
-	r.Use(func(c *gin.Context) {
-		c.Set(CtxRole, "user")
-		c.Next()
-	})
-
-	r.Use(RequireRole(roles...))
-	r.GET("/admin", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": nil})
-	})
-	return r
-}
-
-func TestRequireRole_AllowsMatchingRole(t *testing.T) {
-	r := setupRoleRouter("user", "admin")
-	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
-	w := httptest.NewRecorder()
-
-	r.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-func TestRequireRole_RejectsMismatchedRole(t *testing.T) {
-	r := setupRoleRouter("admin")
-	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
-	w := httptest.NewRecorder()
-
-	r.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusForbidden, w.Code)
-}
-
 // TestAuthMiddleware_DenialsAreLogged_A4 — A4 regression: every 401 from
 // AuthMiddleware must emit exactly one slog.Warn carrying the client IP and
 // request id so denials are triageable.

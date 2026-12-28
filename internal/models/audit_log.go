@@ -30,14 +30,11 @@ const (
 	AuditEventAccountErased            = "account_erased"             // P1.3 — GDPR erase (anonymized)
 	AuditEventOAuthLinked              = "oauth_linked"               // P1.6 — OAuth identity linked to the account
 	AuditEventOAuthUnlinked            = "oauth_unlinked"             // P1.6 — OAuth identity unlinked
-	AuditEventTrustedDeviceUsed        = "trusted_device_used"        // P2.4 — remembered device skipped MFA
-	AuditEventTrustedDeviceRevoked     = "trusted_device_revoked"     // P2.4 — remembered device revoked
-	AuditEventWebhookDeliveryFailed    = "webhook_delivery_failed"    // P2.5 — outbox delivery exhausted retries
 	AuditEventAdminAction              = "admin_action"               // P2.3 — privileged admin operation
 )
 
 // AuditLog records security-relevant actions for compliance / forensics.
-// Version 0 is legacy/unverifiable. Version 1 is admitted transactionally.
+// Direct v1.0 inserts set Version=1, a unique EventID (UUID), and Sequence=nil.
 type AuditLog struct {
 	ID         uint      `gorm:"primaryKey"                     json:"id"`
 	TenantID   string    `gorm:"size:36;not null;default:default;index;uniqueIndex:ux_audit_sequence,priority:1" json:"tenantId"`

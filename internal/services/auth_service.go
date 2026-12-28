@@ -16,7 +16,6 @@ import (
 
 	"github.com/finnapigo/finnapigo/internal/config"
 	"github.com/finnapigo/finnapigo/internal/device"
-	"github.com/finnapigo/finnapigo/internal/geo"
 	"github.com/finnapigo/finnapigo/internal/hash"
 	"github.com/finnapigo/finnapigo/internal/jwt"
 	"github.com/finnapigo/finnapigo/internal/models"
@@ -62,7 +61,6 @@ type AuthService struct {
 	jwtCfg        config.JWTConfig
 	notify        Notifier
 	captcha       CaptchaVerifier // §3 — nil-safe (NoOp when off)
-	geo           geo.Resolver    // IP -> location label; nil-safe (Unknown)
 	totpRepo      TOTPRepo        // nil-safe — MFA check skipped when nil
 	totpValidator TOTPValidator   // nil-safe — MFA completion unavailable when nil
 	// sessions persists the server-side session entity (P0.3). Nil-safe
@@ -123,12 +121,6 @@ func WithBcryptCost(cost int) AuthServiceOption {
 	}
 }
 
-// UserService is an alias for AuthService, matching standard enterprise service naming.
-type UserService = AuthService
-
-// NewUserService is a constructor alias for NewAuthService.
-var NewUserService = NewAuthService
-
 // WithSessionRepo wires server-side session persistence (P0.3). Without it
 // the service keeps the legacy behavior: refresh-token rows act as their own
 // (unlinked) families and reuse detection revokes globally.
@@ -159,7 +151,6 @@ func WithAuthOAuthIdents(o OAuthIdentityRepo) AuthServiceOption {
 // NewAuthService constructs the service. Repos are interfaces so mocks can be
 // passed in tests. store may be nil (some features will be no-ops). rlCfg drives
 // the §2/§3 velocity limiters and adaptive CAPTCHA; captcha may be nil.
-// geoResolver may be nil (defaults to NoOp — all locations "Unknown").
 // Options wire optional capabilities (breached-password screening).
 func NewAuthService(
 	users UserRepo,
@@ -173,16 +164,12 @@ func NewAuthService(
 	jwtCfg config.JWTConfig,
 	notify Notifier,
 	captcha CaptchaVerifier,
-	geoResolver geo.Resolver,
 	totpRepo TOTPRepo,
 	totpValidator TOTPValidator,
 	opts ...AuthServiceOption,
 ) *AuthService {
 	if captcha == nil {
 		captcha = NoOpCaptchaVerifier{}
-	}
-	if geoResolver == nil {
-		geoResolver = geo.NewNoOpResolver()
 	}
 	cost := authCfg.BcryptCost
 	if cost < hash.MinCost || cost > hash.MaxCost {
@@ -191,7 +178,7 @@ func NewAuthService(
 	s := &AuthService{
 		users: users, tokens: tokens, usedTokens: usedTokens, audits: audits,
 		store: store, jwt: jwt, cfg: authCfg, rlCfg: rlCfg, jwtCfg: jwtCfg,
-		notify: notify, captcha: captcha, geo: geoResolver,
+		notify: notify, captcha: captcha,
 		totpRepo: totpRepo, totpValidator: totpValidator,
 		bcryptCost: cost,
 	}
@@ -317,7 +304,7 @@ func (s *AuthService) passwordBreached(ctx context.Context, pw string) bool {
 // Register creates a new user account: validates complexity, rejects duplicate
 // email/username, hashes the password, sends a verification email via the
 // notifier (§1.1 — token is NO LONGER returned in the API response).
-func (s *AuthService) registerAudited(ctx context.Context, in RegisterInput) (UserProfile, error) {
+func (s *AuthService) Register(ctx context.Context, in RegisterInput) (UserProfile, error) {
 	in.Username = strings.TrimSpace(in.Username)
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
 	emailLocalPart := ""
@@ -493,7 +480,7 @@ func (s *AuthService) shouldThrottleDuplicateRegisterAlert(email, ip string) boo
 // access + refresh token pair — unless the user has TOTP enabled, in which case
 // it returns a short-lived mfa_pending token and a nil TokenPair so the handler
 // can prompt for a second factor before issuing real tokens.
-func (s *AuthService) loginAudited(ctx context.Context, in LoginInput, ip, ua string) (TokenPair, UserProfile, *MFAPendingResult, error) {
+func (s *AuthService) Login(ctx context.Context, in LoginInput, ip, ua string) (TokenPair, UserProfile, *MFAPendingResult, error) {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 
 	// §3 — per-account login velocity limit: throttle repeated attempts against
@@ -592,7 +579,7 @@ func (s *AuthService) loginAudited(ctx context.Context, in LoginInput, ip, ua st
 // issues the real access+refresh token pair and creates the session/device DB
 // record. The TOTP validation is delegated to the injected TOTPValidator,
 // reusing the exact same logic as the existing /totp/validate endpoint.
-func (s *AuthService) completeMFALoginAudited(ctx context.Context, in CompleteMFALoginInput) (TokenPair, UserProfile, error) {
+func (s *AuthService) CompleteMFALogin(ctx context.Context, in CompleteMFALoginInput) (TokenPair, UserProfile, error) {
 	if s.totpValidator == nil {
 		return TokenPair{}, UserProfile{}, ErrInvalidToken
 	}
@@ -632,7 +619,7 @@ func (s *AuthService) completeMFALoginAudited(ctx context.Context, in CompleteMF
 //
 // auditDetail is an optional label for the audit row (e.g. "" for password,
 // "google-oauth" for Google sign-in).
-func (s *AuthService) checkMFAOrIssueTokensAudited(ctx context.Context, user *models.User, ip, ua, auditDetail string) (TokenPair, UserProfile, *MFAPendingResult, error) {
+func (s *AuthService) CheckMFAOrIssueTokens(ctx context.Context, user *models.User, ip, ua, auditDetail string) (TokenPair, UserProfile, *MFAPendingResult, error) {
 	if user.AdminSuspended || !user.IsActive {
 		return TokenPair{}, UserProfile{}, nil, ErrAccountDisabled
 	}
@@ -685,7 +672,7 @@ func (s *AuthService) checkMFAOrIssueTokensAudited(ctx context.Context, user *mo
 // accessJTI comes from AuthMiddleware's context; an empty value (legacy
 // token) degrades to refresh-token-only revocation. Idempotent — revoking an
 // already-revoked or unknown token is not an error, to avoid leaking state.
-func (s *AuthService) logoutAudited(ctx context.Context, refreshToken, accessJTI, ip string) error {
+func (s *AuthService) Logout(ctx context.Context, refreshToken, accessJTI, ip string) error {
 	// P0.2 — the caller's own access token dies NOW, regardless of what the
 	// refresh-token lookup below finds.
 	if s.accessRevoker != nil && accessJTI != "" {
@@ -742,7 +729,7 @@ func (s *AuthService) logoutAudited(ctx context.Context, refreshToken, accessJTI
 // a "sign out everywhere" action (§4) — and bumps the password version (A7)
 // so outstanding ACCESS tokens are rejected by AuthMiddleware immediately,
 // not at their exp (P0.2).
-func (s *AuthService) logoutAllAudited(ctx context.Context, userID uint, ip string) error {
+func (s *AuthService) LogoutAll(ctx context.Context, userID uint, ip string) error {
 	if err := s.tokens.RevokeAllForUser(ctx, userID); err != nil {
 		return err
 	}
@@ -770,7 +757,7 @@ func (s *AuthService) logoutAllAudited(ctx context.Context, userID uint, ip stri
 // owner is notified. Legacy session-less rows fall back to the documented
 // global revocation. The caller's ip/ua are stamped onto the family and used
 // for audit events.
-func (s *AuthService) refreshAudited(ctx context.Context, refreshToken, ip, ua string) (TokenPair, error) {
+func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, ua string) (TokenPair, error) {
 	hash := hash.HashToken(refreshToken)
 	rt, err := s.tokens.FindByHash(ctx, hash)
 	if err != nil {
@@ -915,10 +902,8 @@ func (s *AuthService) notifySecurityAsync(ctx context.Context, userID uint, even
 // unknown users so the handler can return an identical message.
 func (s *AuthService) ForgotPassword(ctx context.Context, email, ip string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
-	// Admission is identical before resolving account existence. Otherwise a
-	// truthful 503 only for known accounts would become an enumeration oracle.
-	if err := admitBeforeExternal(ctx, s.audits, &models.AuditLog{Event: "password_reset_requested", Success: true}); err != nil {
-		return err
+	if s.audits != nil {
+		s.audits.Record(ctx, &models.AuditLog{Event: "password_reset_requested", Success: true})
 	}
 	user, err := s.users.FindByEmail(ctx, email)
 	if err != nil {
@@ -962,7 +947,7 @@ func (s *AuthService) ForgotPassword(ctx context.Context, email, ip string) erro
 //
 // All rate-limit trips and disposable rejections are recorded as audit events
 // (ASVS v4.0-7.3.1) for SOC visibility.
-func (s *AuthService) resendVerifyEmailAudited(ctx context.Context, email, ip string) error {
+func (s *AuthService) ResendVerifyEmail(ctx context.Context, email, ip string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 
 	// Layer 2 (§7.6.3) — GLOBAL volume cap: the only control that stops an
@@ -995,10 +980,12 @@ func (s *AuthService) resendVerifyEmailAudited(ctx context.Context, email, ip st
 	// existing isDisposableEmail O(1) lookup; runs BEFORE the DB query. Returns
 	// nil (success-like) so an attacker cannot probe which addresses are blocked.
 	if isDisposableEmail(email) {
-		return admitBeforeExternal(ctx, s.audits, &models.AuditLog{
-			Event: models.AuditEventVerifyResendBlocked, Email: email,
-			IPAddress: ip, Success: false, Detail: "disposable domain",
-		})
+		if s.audits != nil {
+			s.audits.Record(ctx, &models.AuditLog{
+				Event: models.AuditEventVerifyResendBlocked, Success: false,
+			})
+		}
+		return nil
 	}
 
 	// Layer 5 — per-email throttle: stops repeat bombing of a single inbox.
@@ -1014,10 +1001,8 @@ func (s *AuthService) resendVerifyEmailAudited(ctx context.Context, email, ip st
 		}
 	}
 
-	// Preserve all rate controls, then make the required admission independent
-	// of whether this address is absent, verified or eligible for a credential.
-	if err := admitBeforeExternal(ctx, s.audits, &models.AuditLog{Event: "verification_requested", Success: true}); err != nil {
-		return err
+	if s.audits != nil {
+		s.audits.Record(ctx, &models.AuditLog{Event: "verification_requested", Success: true})
 	}
 	// Layer 6 — lookup, issue, notify.
 	user, err := s.users.FindByEmail(ctx, email)
@@ -1049,7 +1034,7 @@ func (s *AuthService) resendVerifyEmailAudited(ctx context.Context, email, ip st
 // ResetPassword verifies the reset JWT and sets the new password. The JWT
 // carries type=reset so it cannot be replayed as an access token.
 // §1.8 — single-use enforcement via jti (SetNX).
-func (s *AuthService) resetPasswordAudited(ctx context.Context, in ResetPasswordInput, ip string) error {
+func (s *AuthService) ResetPassword(ctx context.Context, in ResetPasswordInput, ip string) error {
 	claims, err := s.jwt.Verify(in.Token)
 	if err != nil || claims.Type != jwt.TokenTypeReset {
 		return ErrInvalidToken
@@ -1107,7 +1092,7 @@ func (s *AuthService) resetPasswordAudited(ctx context.Context, in ResetPassword
 
 // ChangePassword verifies the old password before accepting the new one, then
 // revokes all existing refresh tokens (so all other sessions must log in again).
-func (s *AuthService) changePasswordAudited(ctx context.Context, in ChangePasswordInput, ip string) error {
+func (s *AuthService) ChangePassword(ctx context.Context, in ChangePasswordInput, ip string) error {
 	user, err := s.users.FindByID(ctx, in.UserID)
 	if err != nil {
 		return err
@@ -1168,7 +1153,7 @@ func (s *AuthService) changePasswordAudited(ctx context.Context, in ChangePasswo
 // usable password is hard-rejected so this endpoint can never become a
 // change-password bypass. The guard lives in the SERVICE layer (not only in
 // the handler) so any future caller of this method inherits the protection.
-func (s *AuthService) setPasswordAudited(ctx context.Context, userID uint, newPassword, ip string) error {
+func (s *AuthService) SetPassword(ctx context.Context, userID uint, newPassword, ip string) error {
 	user, err := s.users.FindByID(ctx, userID)
 	if err != nil {
 		return err
@@ -1260,7 +1245,7 @@ func (s *AuthService) GetUserAuditLog(ctx context.Context, userID uint, page, li
 // RequestChangeEmail initiates the email change ceremony (P1.2).
 // Verifies password, validates disposable-email and collision checks,
 // stages a 1h token in the store, sends verification to new email, and alert to old email.
-func (s *AuthService) requestChangeEmailAudited(ctx context.Context, userID uint, in ChangeEmailRequestInput, ip string) error {
+func (s *AuthService) RequestChangeEmail(ctx context.Context, userID uint, in ChangeEmailRequestInput, ip string) error {
 	user, err := s.users.FindByID(ctx, userID)
 	if err != nil {
 		return err
@@ -1327,8 +1312,8 @@ func (s *AuthService) requestChangeEmailAudited(ctx context.Context, userID uint
 		s.store.Set(storeKey, payload, time.Hour)
 	}
 
-	if err := admitBeforeExternal(ctx, s.audits, &models.AuditLog{UserID: &user.ID, Event: models.AuditEventEmailChangeRequested, Success: true}); err != nil {
-		return err
+	if s.audits != nil {
+		s.audits.Record(ctx, &models.AuditLog{UserID: &user.ID, Event: models.AuditEventEmailChangeRequested, Success: true})
 	}
 	if s.notify != nil {
 		_ = s.notify.SendEmailVerification(ctx, newEmail, token)
@@ -1341,7 +1326,7 @@ func (s *AuthService) requestChangeEmailAudited(ctx context.Context, userID uint
 // ConfirmChangeEmail completes the email change ceremony (P1.2).
 // Consumes the staged token, re-checks collision, updates the email in DB,
 // revokes all existing sessions/tokens, bumps pwd_version, and sends confirmation to old email.
-func (s *AuthService) confirmChangeEmailAudited(ctx context.Context, token, ip string) error {
+func (s *AuthService) ConfirmChangeEmail(ctx context.Context, token, ip string) error {
 	if s.store == nil || token == "" {
 		return ErrInvalidToken
 	}
@@ -1438,7 +1423,7 @@ func (s *AuthService) verifySudoOrPassword(ctx context.Context, user *models.Use
 // Gated by sudo token or password.
 // Sets is_active=false, revokes refresh tokens and sessions, bumps pwd_version,
 // and denylists the caller's access token jti.
-func (s *AuthService) deactivateAccountAudited(ctx context.Context, userID uint, sudoToken, password, accessJTI, ip string) error {
+func (s *AuthService) DeactivateAccount(ctx context.Context, userID uint, sudoToken, password, accessJTI, ip string) error {
 	user, err := s.users.FindByID(ctx, userID)
 	if err != nil {
 		return err
@@ -1485,7 +1470,7 @@ func (s *AuthService) deactivateAccountAudited(ctx context.Context, userID uint,
 // Anonymizes email and username, clears password and full name, deletes
 // TOTP rows and recovery codes, unlinks OAuth identities, anonymizes audit email,
 // revokes all sessions/tokens, bumps pwd_version, and denylists caller's access token.
-func (s *AuthService) eraseAccountAudited(ctx context.Context, userID uint, sudoToken, password, accessJTI, ip string) error {
+func (s *AuthService) EraseAccount(ctx context.Context, userID uint, sudoToken, password, accessJTI, ip string) error {
 	user, err := s.users.FindByID(ctx, userID)
 	if err != nil {
 		return err
@@ -1559,7 +1544,7 @@ func (s *AuthService) eraseAccountAudited(ctx context.Context, userID uint, sudo
 
 // VerifyEmail accepts a type=verify-email JWT and marks the account verified.
 // §1.8 — single-use enforcement via jti (SetNX).
-func (s *AuthService) verifyEmailAudited(ctx context.Context, in EmailVerifyInput) error {
+func (s *AuthService) VerifyEmail(ctx context.Context, in EmailVerifyInput) error {
 	claims, err := s.jwt.Verify(in.Token)
 	if err != nil || claims.Type != jwt.TokenTypeEmailVerify {
 		return ErrInvalidToken
@@ -1655,17 +1640,16 @@ func (s *AuthService) issueTokenPair(ctx context.Context, user *models.User, ip,
 		sess := &models.Session{
 			ID: sid, UserID: user.ID,
 			IPAddress: ip, UserAgent: ua,
-			DeviceName:       device.Parse(ua),
-			LocationEstimate: s.resolveLocation(ctx, ip),
-			LastActiveAt:     now,
-			ExpiresAt:        now.Add(s.jwtCfg.RefreshTTL),
+			DeviceName:   device.Parse(ua),
+			LastActiveAt: now,
+			ExpiresAt:    now.Add(s.jwtCfg.RefreshTTL),
 		}
 		if err := s.sessions.Create(ctx, sess); err != nil {
 			return TokenPair{}, err
 		}
 	} else if sid != "" && s.sessions != nil {
 		// Rotation within the family: keep the session row's view current.
-		_ = s.sessions.Touch(ctx, sid, ip, ua, device.Parse(ua), s.resolveLocation(ctx, ip), time.Now())
+		_ = s.sessions.Touch(ctx, sid, ip, ua, device.Parse(ua), "", time.Now())
 	}
 	// P2.1 — the access token carries the user's signed tenant id ("tid").
 	// AuthMiddleware promotes it over any client-supplied tenant header, so
@@ -1699,15 +1683,14 @@ func (s *AuthService) issueTokenPair(ctx context.Context, user *models.User, ip,
 	}
 	now := time.Now()
 	rt := &models.RefreshToken{
-		UserID:           user.ID,
-		TokenHash:        hash.HashToken(refreshPlain),
-		ExpiresAt:        now.Add(s.jwtCfg.RefreshTTL),
-		IPAddress:        ip,
-		UserAgent:        ua,
-		DeviceName:       device.Parse(ua),
-		LocationEstimate: s.resolveLocation(ctx, ip),
-		LastActiveAt:     now,
-		SessionID:        sid,
+		UserID:       user.ID,
+		TokenHash:    hash.HashToken(refreshPlain),
+		ExpiresAt:    now.Add(s.jwtCfg.RefreshTTL),
+		IPAddress:    ip,
+		UserAgent:    ua,
+		DeviceName:   device.Parse(ua),
+		LastActiveAt: now,
+		SessionID:    sid,
 	}
 	if err := s.tokens.Create(ctx, rt); err != nil {
 		return TokenPair{}, err
@@ -1718,19 +1701,6 @@ func (s *AuthService) issueTokenPair(ctx context.Context, user *models.User, ip,
 		RefreshToken: refreshPlain,
 		ExpiresAt:    now.Add(s.jwtCfg.AccessTTL),
 	}, nil
-}
-
-// resolveLocation maps an IP to a location label, defaulting to "Unknown" when
-// no resolver is wired or the lookup fails. Never blocks: the geo resolver is
-// expected to honor the request context; a nil resolver is treated as NoOp.
-func (s *AuthService) resolveLocation(ctx context.Context, ip string) string {
-	if s.geo == nil || ip == "" {
-		return geo.UnknownLocation
-	}
-	if loc := s.geo.Resolve(ctx, ip); loc != "" {
-		return loc
-	}
-	return geo.UnknownLocation
 }
 
 // New-IP login notification tuning: the lookback window decides how long an
@@ -1827,7 +1797,7 @@ func (s *AuthService) ListSessions(ctx context.Context, userID uint, currentSID 
 // defense). The whole family dies together: the session row, its
 // refresh-token chain, and — via the sid denylist — its outstanding ACCESS
 // tokens (P0.2/P0.3).
-func (s *AuthService) revokeSessionAudited(ctx context.Context, sessionID string, userID uint, ip string) error {
+func (s *AuthService) RevokeSession(ctx context.Context, sessionID string, userID uint, ip string) error {
 	if s.sessions == nil {
 		// Legacy fallback: refresh-token rows as sessions (P0.3 pre-migration).
 		id, err := strconv.ParseUint(sessionID, 10, 64)
@@ -2146,7 +2116,7 @@ func loginFailedEvent(uid *uint, email, ip, detail string) *models.AuditLog {
 // issuance path a password login uses — including the SAME account-state
 // gate: a disabled account can never mint sessions here, exactly like it
 // cannot via password, OAuth, or refresh.
-func (s *AuthService) issuePasskeyTokenPairAudited(ctx context.Context, user *models.User, ip, ua string) (TokenPair, UserProfile, error) {
+func (s *AuthService) IssuePasskeyTokenPair(ctx context.Context, user *models.User, ip, ua string) (TokenPair, UserProfile, error) {
 	if !user.IsActive || user.AdminSuspended {
 		return TokenPair{}, UserProfile{}, ErrAccountDisabled
 	}

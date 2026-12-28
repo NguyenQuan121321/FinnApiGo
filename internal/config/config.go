@@ -214,9 +214,6 @@ type RedisConfig struct {
 type SecurityConfig struct {
 	// MaxRequestBodyBytes caps every request body (§5) to prevent large-payload DoS.
 	MaxRequestBodyBytes int64
-	// MaxPasswordLength is retained for deployment compatibility. Password
-	// validation enforces bcrypt's 72-byte hard limit in the service layer.
-	MaxPasswordLength int
 	// RateLimiterEntryTTL bounds the per-IP rate-limiter map (§1.3).
 	RateLimiterEntryTTL time.Duration
 	// TOTPMaxConcurrent caps the number of concurrent CPU-bound TOTP
@@ -250,7 +247,6 @@ type SecurityConfig struct {
 type CaptchaConfig struct {
 	Provider string // "turnstile" | "hcaptcha" | "" (= off)
 	Secret   string
-	SiteKey  string
 }
 
 // GoogleOAuthConfig holds the credentials and redirect URL for Google
@@ -262,10 +258,9 @@ type GoogleOAuthConfig struct {
 	RedirectURL  string // GOOGLE_REDIRECT_URL
 }
 
-// WebAuthnConfig holds the WebAuthn relying-party identity (W7). When RPID
-// is empty, passkey endpoints are disabled entirely (the handler is not
-// wired). RPOrigins is the exact-origin allowlist (scheme + host [+ port]);
-// browsers enforce HTTPS on non-localhost origins.
+// WebAuthnConfig holds the WebAuthn relying-party identity.
+// DEFERRED (v2.0): Disabled by default (WEBAUTHN_RP_ID=""); passkey routes
+// are not mounted unless explicitly configured.
 type WebAuthnConfig struct {
 	RPDisplayName string   // WEBAUTHN_RP_DISPLAY_NAME
 	RPID          string   // WEBAUTHN_RP_ID
@@ -274,18 +269,13 @@ type WebAuthnConfig struct {
 	AttestationPreference string // WEBAUTHN_ATTESTATION
 }
 
-// AuditConfig drives async audit logging (§7).
+// AuditConfig drives direct tenant-scoped audit logging to audit_logs.
 type AuditConfig struct {
-	KeyID, SigningKeys, CheckpointKey string
-	CheckpointKeyID, CheckpointKeys   string
-	MaxPending                        int
-	// BufferSize enables asynchronous delivery; RAM holds a coalesced wakeup.
-	// 0 requests synchronous delivery after durable admission.
+	// BufferSize enables asynchronous buffered batch inserts; 0 writes synchronously.
 	BufferSize int
 	// FlushBatch is how many rows the worker inserts per DB round-trip.
 	FlushBatch int
-	// RetentionDays is a legacy warning input only. A duration cannot authorize
-	// purge; archive/checkpoint/legal-hold policy is required (docs/audit.md).
+	// RetentionDays emits a release-mode warning when unset (automatic purge is disabled).
 	RetentionDays int
 }
 
@@ -384,7 +374,6 @@ func Load() (*Config, error) {
 		},
 		Security: SecurityConfig{
 			MaxRequestBodyBytes:     l.envInt64("MAX_REQUEST_BODY_BYTES", 1<<20), // 1 MiB
-			MaxPasswordLength:       l.envInt("MAX_PASSWORD_LENGTH", 72),
 			RateLimiterEntryTTL:     l.envDuration("RATE_LIMITER_ENTRY_TTL", 5*time.Minute),
 			TOTPMaxConcurrent:       l.envInt("TOTP_MAX_CONCURRENT", 64),
 			KeyProvider:             l.env("KEY_PROVIDER", "env"),
@@ -396,7 +385,6 @@ func Load() (*Config, error) {
 		Captcha: CaptchaConfig{
 			Provider: l.env("CAPTCHA_PROVIDER", ""),
 			Secret:   l.env("CAPTCHA_SECRET", ""),
-			SiteKey:  l.env("CAPTCHA_SITE_KEY", ""),
 		},
 		GoogleOAuth: GoogleOAuthConfig{
 			ClientID:     l.env("GOOGLE_CLIENT_ID", ""),
@@ -410,15 +398,9 @@ func Load() (*Config, error) {
 			AttestationPreference: l.env("WEBAUTHN_ATTESTATION", "none"),
 		},
 		Audit: AuditConfig{
-			CheckpointKeyID: l.env("AUDIT_CHECKPOINT_KEY_ID", "checkpoint-v1"),
-			CheckpointKeys:  l.env("AUDIT_CHECKPOINT_KEYS", ""),
-			KeyID:           l.env("AUDIT_KEY_ID", ""),
-			SigningKeys:     l.env("AUDIT_SIGNING_KEYS", ""),
-			CheckpointKey:   l.env("AUDIT_CHECKPOINT_KEY", ""),
-			MaxPending:      l.envInt("AUDIT_MAX_PENDING", 10000),
-			BufferSize:      l.envInt("AUDIT_BUFFER_SIZE", 1024),
-			FlushBatch:      l.envInt("AUDIT_FLUSH_BATCH", 64),
-			RetentionDays:   l.envInt("AUDIT_RETENTION_DAYS", 0),
+			BufferSize:    l.envInt("AUDIT_BUFFER_SIZE", 1024),
+			FlushBatch:    l.envInt("AUDIT_FLUSH_BATCH", 64),
+			RetentionDays: l.envInt("AUDIT_RETENTION_DAYS", 0),
 		},
 	}
 

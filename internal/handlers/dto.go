@@ -107,7 +107,3 @@ type LoginResponse struct {
 	Profile services.UserProfile `json:"profile"`
 	services.TokenPair
 }
-
-type MessageOnly struct {
-	Message string `json:"message,omitempty"`
-}

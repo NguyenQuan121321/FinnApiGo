@@ -201,19 +201,6 @@ func (s *RedisStore) Delete(key string) {
 	_ = s.client.Del(s.ctx, key).Err()
 }
 
-// Renew extends a key's TTL without changing its value (PEXPIRE; the
-// jobs.Renewer capability). Returns false when the key is absent — a leader
-// whose lock expired must re-acquire, not blind-extend.
-func (s *RedisStore) Renew(key string, ttl time.Duration) bool {
-	ok, err := s.client.Expire(s.ctx, key, ttl).Result()
-	if err != nil {
-		StoreErrors.Add(1)
-		slog.Error("store: redis renew failed", "key", key, "err", err)
-		return false
-	}
-	return ok
-}
-
 // RenewIfOwner extends the TTL only when the stored value matches owner
 // (compare-and-renew, atomic via Lua).
 func (s *RedisStore) RenewIfOwner(key, owner string, ttl time.Duration) bool {

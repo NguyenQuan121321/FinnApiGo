@@ -105,7 +105,7 @@ type SessionInfo struct {
 	IPAddress        string    `json:"ipAddress"`
 	UserAgent        string    `json:"userAgent"`
 	DeviceName       string    `json:"deviceName"`
-	LocationEstimate string    `json:"locationEstimate"`
+	LocationEstimate string    `json:"locationEstimate,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 	LastActiveAt     time.Time `json:"lastActiveAt"`
 	ExpiresAt        time.Time `json:"expiresAt"`

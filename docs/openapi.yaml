@@ -25,8 +25,6 @@ tags:
   - name: mfa
   - name: oauth
   - name: admin
-  - name: trusted-devices
-  - name: webhooks
 
 paths:
   /api/v1/identity/introspect:
@@ -999,39 +997,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/RateLimited'
-  /api/v1/auth/trusted-devices:
-    get:
-      tags: [trusted-devices]
-      summary: List user trusted devices (P2.4)
-      security:
-        - bearerAuth: []
-      operationId: listTrustedDevices
-      responses:
-        '200':
-          description: List of active trusted devices
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-  /api/v1/auth/trusted-devices/{id}:
-    delete:
-      tags: [trusted-devices]
-      summary: Revoke a trusted device (P2.4)
-      security:
-        - bearerAuth: []
-      operationId: revokeTrustedDevice
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: integer }
-      responses:
-        '200':
-          description: Device revoked
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '429':
-          $ref: '#/components/responses/RateLimited'
   /api/v1/admin/users:
     get:
       tags: [admin]
@@ -1176,32 +1141,6 @@ paths:
           description: Streamed audit log data (capped at 10000 rows per call)
         '400':
           $ref: '#/components/responses/ValidationError'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-  /api/v1/admin/webhooks:
-    post:
-      tags: [webhooks]
-      summary: Register webhook endpoint (P2.5)
-      security:
-        - bearerAuth: []
-      operationId: createWebhookEndpoint
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [url, events]
-              properties:
-                url: { type: string, format: uri }
-                events: { type: string }
-      responses:
-        '201':
-          description: Webhook endpoint registered
-        '400':
-          description: Invalid request
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1425,7 +1364,7 @@ components:
         ipAddress: { type: string }
         userAgent: { type: string }
         deviceName: { type: string }
-        locationEstimate: { type: string }
+        locationEstimate: { type: string, description: Optional; empty/omitted when geolocation is disabled. }
         createdAt: { type: string, format: date-time }
         lastActiveAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }

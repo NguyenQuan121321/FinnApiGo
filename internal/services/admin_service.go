@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/finnapigo/finnapigo/internal/audit"
 	"github.com/finnapigo/finnapigo/internal/models"
 	"github.com/finnapigo/finnapigo/internal/store"
 	"github.com/finnapigo/finnapigo/internal/tenant"
@@ -81,7 +82,8 @@ func (s *AdminService) ListUsers(ctx context.Context, page, limit int, search st
 }
 
 // LockUser locks a user account for lockDuration.
-func (s *AdminService) lockUserAudited(ctx context.Context, adminID, targetUserID uint, lockDuration time.Duration, ip string) error {
+func (s *AdminService) LockUser(ctx context.Context, adminID, targetUserID uint, lockDuration time.Duration, ip string) error {
+	ctx = audit.WithActor(ctx, adminID)
 	if adminID == targetUserID {
 		return ErrCannotLockSelf
 	}
@@ -118,7 +120,8 @@ func (s *AdminService) lockUserAudited(ctx context.Context, adminID, targetUserI
 }
 
 // UnlockUser unlocks a user account and resets failed login counters.
-func (s *AdminService) unlockUserAudited(ctx context.Context, adminID, targetUserID uint, ip string) error {
+func (s *AdminService) UnlockUser(ctx context.Context, adminID, targetUserID uint, ip string) error {
+	ctx = audit.WithActor(ctx, adminID)
 	u, err := s.users.FindByID(ctx, targetUserID)
 	if err != nil {
 		return err
@@ -147,7 +150,8 @@ func (s *AdminService) unlockUserAudited(ctx context.Context, adminID, targetUse
 }
 
 // ForceLogout immediately revokes all refresh tokens, sessions, and bumps pwd_version.
-func (s *AdminService) forceLogoutAudited(ctx context.Context, adminID, targetUserID uint, ip string) error {
+func (s *AdminService) ForceLogout(ctx context.Context, adminID, targetUserID uint, ip string) error {
+	ctx = audit.WithActor(ctx, adminID)
 	u, err := s.users.FindByID(ctx, targetUserID)
 	if err != nil {
 		return err
@@ -287,7 +291,7 @@ func (s *AdminService) ExportAuditLogs(ctx context.Context, format string) ([]by
 
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"id", "tenant_id", "user_id", "email", "event", "ip_address", "success", "detail", "prev_hash", "record_hash", "created_at"})
+	_ = w.Write([]string{"id", "event_id", "tenant_id", "user_id", "actor_kind", "actor_id", "event", "action", "request_id", "success", "created_at"})
 	for _, e := range entries {
 		var uidStr string
 		if e.UserID != nil {
@@ -295,16 +299,16 @@ func (s *AdminService) ExportAuditLogs(ctx context.Context, format string) ([]by
 		}
 		_ = w.Write([]string{
 			strconv.FormatUint(uint64(e.ID), 10),
+			e.EventID,
 			e.TenantID,
 			uidStr,
-			e.Email,
+			e.ActorKind,
+			strconv.FormatUint(uint64(e.ActorID), 10),
 			e.Event,
-			e.IPAddress,
+			e.Action,
+			e.RequestID,
 			strconv.FormatBool(e.Success),
-			e.Detail,
-			e.PrevHash,
-			e.RecordHash,
-			e.CreatedAt.Format(time.RFC3339),
+			e.CreatedAt.UTC().Format(time.RFC3339),
 		})
 	}
 	w.Flush()

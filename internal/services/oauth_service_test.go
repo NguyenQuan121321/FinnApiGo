@@ -450,7 +450,7 @@ func TestOAuthCallbackRealMFAEnforcement(t *testing.T) {
 		config.AuthConfig{MaxLoginAttempts: 5, LoginLockoutDuration: 15 * time.Minute, BcryptCost: hash.MinCost},
 		config.RateLimitConfig{RPS: 100, Burst: 20, LoginPerAccountMax: 100},
 		config.JWTConfig{AccessTTL: 15 * time.Minute, RefreshTTL: 24 * time.Hour, MFAPendingTTL: 5 * time.Minute},
-		&mockNotifier{}, nil, nil, totpRepo, nil,
+		&mockNotifier{}, nil, totpRepo, nil,
 	)
 
 	verifier := &mockGoogleIDTokenVerifier{}

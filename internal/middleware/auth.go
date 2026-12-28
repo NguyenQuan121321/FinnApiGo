@@ -30,9 +30,6 @@ const (
 	// CtxPermissions holds the RBAC permission list from the token's perms
 	// claim (P2.2), consumed by RequirePermission.
 	CtxPermissions = "permissions"
-	// CtxSudoUntil holds the expiry time.Time of the verified sudo token —
-	// set by SudoMiddleware, which must run after AuthMiddleware.
-	CtxSudoUntil = "sudo_until"
 	// CtxRequestID is the request identifier set by the routes request
 	// logger; AuthMiddleware copies it onto its denial log lines.
 	CtxRequestID = "request_id"
@@ -177,39 +174,4 @@ func AuthMiddleware(jwtMgr *jwt.JWTManager, pwdVersion VersionSource, opts ...Au
 
 		c.Next()
 	}
-}
-
-// RequireRole returns a middleware that allows only the listed roles.
-// Must be installed AFTER AuthMiddleware so the role is already in context.
-func RequireRole(roles ...string) gin.HandlerFunc {
-	allowed := make(map[string]struct{}, len(roles))
-	for _, r := range roles {
-		allowed[r] = struct{}{}
-	}
-	return func(c *gin.Context) {
-		role, exists := c.Get(CtxRole)
-		if !exists {
-			response.Respond(c, 401, "authentication required", nil)
-			c.Abort()
-			return
-		}
-		roleStr, _ := role.(string)
-		if _, ok := allowed[roleStr]; !ok {
-			response.Respond(c, 403, "insufficient permissions", nil)
-			c.Abort()
-			return
-		}
-		c.Next()
-	}
-}
-
-// HasRole is a small helper for handlers that need to branch on role without
-// aborting the request.
-func HasRole(c *gin.Context, role string) bool {
-	v, ok := c.Get(CtxRole)
-	if !ok {
-		return false
-	}
-	s, _ := v.(string)
-	return s == role
 }

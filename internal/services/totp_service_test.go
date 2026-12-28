@@ -381,20 +381,6 @@ func TestTOTPService_BruteForce_NoStore_NoOp(t *testing.T) {
 	}
 }
 
-// ---------- IsTOTPError ----------
-
-func TestIsTOTPError(t *testing.T) {
-	if !IsTOTPError(ErrInvalidCode) {
-		t.Fatal("should match ErrInvalidCode")
-	}
-	if !IsTOTPError(ErrRateLimited) {
-		t.Fatal("should match ErrRateLimited")
-	}
-	if IsTOTPError(ErrInvalidInput) {
-		t.Fatal("should not match unrelated errors")
-	}
-}
-
 // ---------- View recovery codes ----------
 
 func TestTOTPService_ViewRecoveryCodes_ValidTOTP(t *testing.T) {

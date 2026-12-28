@@ -12,7 +12,6 @@ import (
 
 	"github.com/finnapigo/finnapigo/internal/handlers"
 	"github.com/finnapigo/finnapigo/internal/middleware"
-	"github.com/finnapigo/finnapigo/internal/models"
 	"github.com/finnapigo/finnapigo/internal/services"
 	"github.com/gin-gonic/gin"
 )
@@ -62,40 +61,6 @@ func (m *mockAdminService) ExportAuditLogs(_ context.Context, format string) ([]
 		return []byte("id,event\n1,login\n"), "text/csv", nil
 	}
 	return []byte(`{"id":1,"event":"login"}` + "\n"), "application/x-ndjson", nil
-}
-
-// mockTrustedDeviceService implements handlers.TrustedDeviceServiceInterface.
-type mockTrustedDeviceService struct {
-	devices []services.TrustedDeviceInfo
-	revoked map[uint]bool
-}
-
-func (m *mockTrustedDeviceService) ListByUser(_ context.Context, _ uint) ([]services.TrustedDeviceInfo, error) {
-	return m.devices, nil
-}
-
-func (m *mockTrustedDeviceService) Revoke(_ context.Context, id, _ uint) error {
-	if m.revoked == nil {
-		m.revoked = make(map[uint]bool)
-	}
-	m.revoked[id] = true
-	return nil
-}
-
-// mockWebhookService implements handlers.WebhookServiceInterface.
-type mockWebhookService struct {
-	created *models.WebhookEndpoint
-}
-
-func (m *mockWebhookService) RegisterEndpoint(_ context.Context, tenantID, targetURL, events string) (*models.WebhookEndpoint, error) {
-	m.created = &models.WebhookEndpoint{
-		ID:       "ep-123",
-		TenantID: tenantID,
-		URL:      targetURL,
-		Events:   events,
-		IsActive: true,
-	}
-	return m.created, nil
 }
 
 func TestPhase2_AdminHandlers(t *testing.T) {
@@ -195,56 +160,5 @@ func TestPhase2_AdminHandlers(t *testing.T) {
 		if w.Header().Get("Content-Disposition") != "" {
 			t.Fatalf("ExportAuditLog %s must not set Content-Disposition: %q", rawQuery, w.Header().Get("Content-Disposition"))
 		}
-	}
-}
-
-func TestPhase2_TrustedDeviceAndWebhookHandlers(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	// TrustedDeviceHandler
-	tdSvc := &mockTrustedDeviceService{
-		devices: []services.TrustedDeviceInfo{
-			{ID: 5, DeviceName: "Home PC", IPAddress: "192.168.1.10"},
-		},
-	}
-	tdH := handlers.NewTrustedDeviceHandler(tdSvc)
-
-	// WebhookHandler
-	whSvc := &mockWebhookService{}
-	whH := handlers.NewWebhookHandler(whSvc)
-
-	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set(middleware.CtxUserID, uint(42))
-		c.Next()
-	})
-
-	r.GET("/auth/trusted-devices", tdH.ListDevices)
-	r.DELETE("/auth/trusted-devices/:id", tdH.RevokeDevice)
-	r.POST("/admin/webhooks", whH.CreateEndpoint)
-
-	// 1. List trusted devices
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/trusted-devices", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("ListDevices status = %d", w.Code)
-	}
-
-	// 2. Revoke trusted device
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/auth/trusted-devices/5", nil))
-	if w.Code != http.StatusOK || !tdSvc.revoked[5] {
-		t.Fatalf("RevokeDevice failed: status=%d", w.Code)
-	}
-
-	// 3. Register webhook
-	whBody, _ := json.Marshal(map[string]string{
-		"url":    "https://partner.com/events",
-		"events": "user.created,user.locked",
-	})
-	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/admin/webhooks", bytes.NewReader(whBody)))
-	if w.Code != http.StatusCreated || whSvc.created == nil || whSvc.created.URL != "https://partner.com/events" {
-		t.Fatalf("CreateEndpoint failed: status=%d, created=%+v", w.Code, whSvc.created)
 	}
 }
